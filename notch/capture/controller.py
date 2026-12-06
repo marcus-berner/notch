@@ -1,0 +1,250 @@
+"""Brain capture inside the notch. Holds the typed line and what it means.
+
+No drawing and no Qt widgets here. ui.py asks this object what to show
+and passes key presses to it. That keeps it testable and keeps ui.py small.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+
+from .brain import Brain, Match
+from .parse import Plan, fmt_day, parse
+
+ROOT = Path(__file__).resolve().parents[2]
+CONFIG = ROOT / "capture_config.json"
+if not CONFIG.exists():           # fresh clone, fall back to the example
+    CONFIG = ROOT / "capture_config.example.json"
+NO_WINDOW = 0x08000000
+
+KIND = {                      # label, colour (Apple system colours the notch already uses)
+    "task":     ("Task", "#0A84FF"),
+    "reminder": ("Reminder", "#FF9F0A"),
+    "log":      ("Log", "#30D158"),
+    "idea":     ("Idea", "#BF5AF2"),
+    "search":   ("Search", "#8E8E93"),
+}
+
+
+@dataclass
+class Chip:
+    text: str
+    colour: str               # hex
+    strong: bool = False
+
+
+def open_in_editor(path, line=None):
+    target = f"{path}:{line}" if line else str(path)
+    subprocess.Popen(["cmd", "/c", "code", "-g", target], creationflags=NO_WINDOW)
+
+
+class Capture:
+    def __init__(self, log=print):
+        cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
+        cfg["brain_dir"] = os.path.expandvars(os.path.expanduser(cfg["brain_dir"]))
+        self.cfg = cfg
+        self.brain = Brain(cfg)
+        self.areas = list(cfg["areas"])
+        self.log = log
+        self.active = False
+        self.mode = "capture"
+        self.last = None          # (path, line) of the last filed line, for undo
+        self.reset()
+
+    # ---------- state ----------
+    def reset(self):
+        self.text = ""
+        self.cursor = 0
+        self.area_override = None
+        self.plan: Plan = parse("", self.brain.areas)
+        self.dupe: Match | None = None
+        self.hits: list[Match] = []
+        self.sel = 0
+        self.flash = ""           # "Filed to Tasks, RCIG" after Enter
+        self.error = ""
+
+    def open(self):
+        self.reset()
+        self.active = True
+        self.mode = "capture"     # capture or inbox
+
+    def task_line(self, text: str, hint: str = ""):
+        """File a task from another card (inbox). Area guessed from the words."""
+        from .parse import Plan, pull_area
+        area, _, how = pull_area(f"{text} {hint}", self.brain.areas)
+        plan = Plan("task", text, area=area, area_from=how)
+        res = self.brain.file(plan)
+        if res.ok:
+            self.log(f"capture filed task from inbox: {res.line}")
+        return res
+
+    def close(self):
+        self.active = False
+
+    # ---------- what the notch shows ----------
+    def chips(self) -> list[Chip]:
+        p = self.plan
+        label, col = KIND[p.kind]
+        if p.kind == "search":
+            return [Chip(label, col, True)] if self.text.strip() else []
+        out = [Chip(label, col, True)]
+        if p.kind != "idea":
+            area = p.area or self.cfg.get("default_area")
+            out.append(Chip(area + ("" if p.area_from == "typed" else "?"), "#D1D1D6"))
+        if p.due:
+            out.append(Chip(fmt_day(p.due) + (f", {p.time}" if p.time else ""), "#D1D1D6"))
+        return out
+
+    def preview(self) -> str:
+        if self.plan.kind == "search" or not self.plan.text:
+            return ""
+        line, _ = self.brain.render(self.plan)
+        return line
+
+    def where(self) -> str:
+        if self.plan.kind == "search":
+            return ""
+        return self.brain.render(self.plan)[1]
+
+    def is_undo(self) -> bool:
+        return self.text.strip().lower() == "undo"
+
+    def hint(self) -> str:
+        if self.error:
+            return self.error
+        if self.is_undo():
+            return ("Enter takes back " + self.last[1][:60]) if self.last else "Nothing filed yet to take back"
+        if self.text.strip().lower() in ("inbox", "mail", "email"):
+            return "Enter opens your Gmail inbox, one email at a time"
+        if not self.text.strip():
+            return "task · remind · log · idea, or type to search"
+        if self.dupe:
+            return "Already in Tasks. Enter opens it, Shift+Enter adds anyway"
+        if self.plan.kind == "search":
+            return "Enter opens it in VS Code" if self.hits else "No matches yet"
+        return "Enter files it · Tab changes the area"
+
+    def rows(self) -> list[Match]:
+        if self.is_undo():
+            return []
+        if self.plan.kind == "search":
+            return self.hits
+        return [self.dupe] if self.dupe else []
+
+    # ---------- typing ----------
+    def _changed(self, keep_area=False):
+        if not keep_area:
+            self.area_override = None
+        self.error = ""
+        self.plan = parse(self.text, self.brain.areas)
+        if self.area_override and self.plan.kind != "search":
+            self.plan.area, self.plan.area_from = self.area_override, "typed"
+        self.dupe = self.brain.find_duplicate(self.plan)
+        self.hits = self.brain.search(self.plan.text) if self.plan.kind == "search" and len(self.text.strip()) > 1 else []
+        self.sel = 0
+
+    def insert(self, s: str):
+        s = s.replace("\r", " ").replace("\n", " ")
+        self.text = self.text[:self.cursor] + s + self.text[self.cursor:]
+        self.cursor += len(s)
+        self._changed()
+
+    def backspace(self, word=False):
+        if self.cursor == 0:
+            return
+        start = self.cursor - 1
+        if word:
+            while start > 0 and self.text[start - 1] == " ":
+                start -= 1
+            while start > 0 and self.text[start - 1] != " ":
+                start -= 1
+        self.text = self.text[:start] + self.text[self.cursor:]
+        self.cursor = start
+        self._changed()
+
+    def delete(self):
+        if self.cursor < len(self.text):
+            self.text = self.text[:self.cursor] + self.text[self.cursor + 1:]
+            self._changed()
+
+    def move(self, step: int, home=False, end=False):
+        if home:
+            self.cursor = 0
+        elif end:
+            self.cursor = len(self.text)
+        else:
+            self.cursor = max(0, min(len(self.text), self.cursor + step))
+
+    def select_row(self, step: int):
+        n = len(self.rows())
+        if n:
+            self.sel = (self.sel + step) % n
+
+    def cycle_area(self):
+        if self.plan.kind in ("search", "idea"):
+            return
+        cur = self.area_override or self.plan.area or self.cfg.get("default_area", self.areas[0])
+        i = self.areas.index(cur) if cur in self.areas else -1
+        self.area_override = self.areas[(i + 1) % len(self.areas)]
+        self._changed(keep_area=True)
+
+    # ---------- Enter ----------
+    def submit(self, force=False) -> str:
+        """Returns "close", "flash" or "" (stay open)."""
+        rows = self.rows()
+        if self.is_undo():
+            return self.take_back()
+        if self.text.strip().lower() in ("inbox", "mail", "email"):
+            return "inbox"
+        if self.plan.kind == "search":
+            if rows:
+                self.open_row(self.sel)
+                return "close"
+            return ""
+        if self.dupe and not force:
+            self.open_row(0)
+            return "close"
+        res = self.brain.file(self.plan, date.today())
+        self.log(f"capture {'filed' if res.ok else 'failed'} {self.plan.kind}: {res.line or res.message}")
+        if not res.ok:
+            self.error = res.message
+            return ""
+        self.flash = res.message
+        self.last = (res.path, res.line)
+        return "flash"
+
+    @staticmethod
+    def remove_line(path, line) -> bool:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for i in range(len(lines) - 1, -1, -1):
+            if lines[i] == line:
+                lines.pop(i)
+                path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                return True
+        return False
+
+    def take_back(self) -> str:
+        """Undo the last line this card filed, if it is still there word for word."""
+        if not self.last:
+            return ""
+        path, line = self.last
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for i in range(len(lines) - 1, -1, -1):
+            if lines[i] == line:
+                lines.pop(i)
+                path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                self.log(f"capture took back: {line}")
+                self.last = None
+                self.flash = "Took it back"
+                return "flash"
+        self.error = "That line changed since, open the file to fix it"
+        return ""
+
+    def open_row(self, i: int):
+        rows = self.rows()
+        if i < len(rows):
+            open_in_editor(rows[i].path, rows[i].line_no)

@@ -1,0 +1,19 @@
+{
+  "brain_dir": "~/Brain",
+  "hotkey": "alt+space",
+  "files": {
+    "tasks": "Tasks.md",
+    "reminders": "Reminders.md",
+    "daily_dir": "Daily"
+  },
+  "search_skip": ["Archive", ".obsidian"],
+  "areas": {
+    "work":   {"section": "## Work",   "words": ["client", "deck", "report", "meeting"]},
+    "school": {"section": "## School", "words": ["exam", "midterm", "assignment", "lecture"]},
+    "club":   {"section": "## Club",   "words": ["sponsor", "event", "hackathon"]},
+    "life":   {"section": "## Life",   "words": ["gym", "flight", "bank", "family"]}
+  },
+  "default_area": "life",
+  "source_tag": "via notch",
+  "log_suffix": ""
+}

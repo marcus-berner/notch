@@ -1,0 +1,90 @@
+# Notch
+
+Dynamic Island style notch for Windows. Design B, Split Activities (final Dec 3, 2026).
+
+## Run it
+Double click `run.pyw`, or run `.venv\Scripts\pythonw.exe run.pyw`. Only one copy runs at a time.
+Right click the small black pill icon in the tray for Screen, Preview states, Start with Windows and Quit.
+
+## Files
+- `notch/ui.py` the window, shapes, animations and drawing
+- `notch/state.py` the data the notch shows, every source writes here
+- `notch/app.py` start up, tray menu, screen pick, start with Windows
+- `config.json` saved settings (which screen)
+- `notch.log` errors and button clicks
+
+## Build steps
+1. Notch shell with sample data. Done Dec 4.
+2. Spotify through Windows media controls.
+3. Weather, Toronto and Vancouver, Open-Meteo.
+4. Claude Code hooks, terminal status, plus the session limit % in the bubble.
+
+## Status (Dec 4)
+- Steps 1 to 4 built. Spotify and weather live. Claude hooks added to ~/.claude/settings.json (hooks/notch_hook.py writes to %LOCALAPPDATA%\notch).
+
+## Added Dec 4 (second chat)
+- Song card: shuffle and repeat (green with a dot when on, tap repeat for all, one, off), Spotify volume slider.
+- Nothing playing shows the Spotify logo and a short card with only weather.
+- Vancouver now has its icon and description too.
+- Dictation captions (`notch/dictation.py`): hold Ctrl+Win to talk, Ctrl+Win then Space locks, Ctrl+Win again ends a locked take. Same keys Granola had, Marcus removes them from Granola. VS Code only unless the tray switch "Dictate in any app" is on. Live captions use base.en, the final text uses medium.en and goes to the clipboard. Models live in `models/`.
+- Hook task label now skips the Chrome and IDE blocks injected at the top of a prompt.
+- Session %: VS Code never runs the statusLine, so `notch/claude.py` reads the 5 hour % every 3 minutes from the /usage endpoint with the local Claude login (Marcus OK'd Dec 4).
+
+- Allow and Deny from the notch: a PermissionRequest hook (`notch_hook.py ask`) waits for a click on the notch card, or Ctrl+Alt+Y / Ctrl+Alt+N. "VS Code" sends it back to the normal prompt. If the notch is not running (no fresh notch.alive) the normal prompt shows right away. Questions (AskUserQuestion) always stay in VS Code. Settings backup at ~/.claude/settings.json.bak-dec4.
+- Chats that opened but never got a message are hidden from the list.
+
+- Share button removed (Marcus Dec 4).
+- Auto hide is for the song pill only. The Claude bubble stays while VS Code or Claude is open, and slides to the middle when the pill hides.
+- Hidden from screen share, recordings and screenshots (SetWindowDisplayAffinity). Hides fully while the screen is mirrored to a TV or projector.
+- Dictation pastes at the cursor when done (tray switch "Paste when done"). The accurate model reads pieces at pauses while he talks. Medium.en costs about 5 s per use on this CPU whatever the length (Whisper always works on a 30 s block), small.en about 2 s.
+
+- Dictation final text uses the local medium.en model.
+- Terminal rows use the chat title VS Code shows (ai-title or custom-title lines in the chat history), not the folder name.
+- Nothing playing at rest is just the Spotify logo in a small circle.
+- Start with Windows turned on Dec 4 (Startup\Notch.lnk runs .venv pythonw run.pyw). Turn it off from the tray menu.
+
+## Look (Dec 4)
+- Inter, bold and bright, for song, weather, % and area names.
+- Geist Mono for the terminal list header, tasks and status.
+- Blue dot for a just finished terminal (colorblind friendly), clears on hover.
+- Hides 10 seconds after the mouse leaves the top of the screen. Touch the top edge to bring it back. Always shows when a terminal needs you or while dictating.
+5. Dictation captions, local faster-whisper.
+6. Dictation typing, behind an on/off switch.
+7. TV panel, DROPPED Dec 4 (Marcus).
+
+## Added Dec 4 (third chat)
+- Dictation shows a padlock icon, open while holding, closed once locked (was the word LOCK).
+- Clicking the cover art or Spotify logo in the open card opens the Spotify app (spotify: link).
+- Caption fade only when words scroll, so Listening and Finishing show in full. Narrower padlock base.
+- Spotify faster, play and pause icon flips at once, reads every 0.4 s (was 1 s) and right after each press.
+- Meeting tile not wanted (Marcus Dec 4).
+- Holding Ctrl+Win no longer shows the taskbar numbers. While a take runs, the Win key is hidden from Windows (swallowed, or a fake Win up when Win was pressed first). Any other key during the hold gives Windows its Win key back, so most shortcuts still work. Ctrl+Win+Right does not switch desktops, Marcus does not use it, leave it (Dec 4).
+- Session % text is coloured, green under 80, yellow 80 to 89, red 90 and up (Marcus Dec 4).
+- Padlock size and play icon timing approved by Marcus Dec 4.
+- Weather icons in colour (Marcus Dec 4, were all gray). Sun yellow to orange, moon pale gold, cloudy soft blue white, rain and storm clouds slate with blue drops or a yellow bolt, snow ice blue, fog blue gray. Colours sit at the top of `weather_icon` in ui.py.
+- Song card tightened Dec 4 (Marcus, too much open black). Then squeezed once more the same day, now 252 wide (was 300), 226 tall (was 248), 164 with nothing playing (was 178), controls, volume and weather pulled closer. Sizes in OPEN_W and OPEN_H_* at the top of ui.py.
+- Shuffle fixed Dec 4. Windows media controls are unreliable for Spotify shuffle (says OK and does nothing, reports plain shuffle as off). Now `Shuffle` in media.py reads and clicks Spotify's own shuffle button through UI Automation, in the background with no window flash (Marcus said no flashing). Spotify cycles off, shuffle, Smart Shuffle, and the notch now follows that cycle, one press one step (Marcus Dec 4). Green with a dot for shuffle, plus a small sparkle for Smart Shuffle. Spotify ignores clicks under about 1 s apart. Needs the Spotify window open or minimized, not closed to the tray.
+
+## Added Dec 4 (fourth chat), Handoffs card and sound picker
+Designs picked from `design/handoffs-sound-options-dec4.html` (Handoffs A, folded list. Sound A button plus B row, Marcus's mix).
+- Handoffs card replaces the Sticky Notes app. Flip the open card with the two dots at the bottom, a sideways trackpad swipe or the mouse wheel (one flip per gesture). The card always opens on the song side.
+- Areas show in /start order, only those with a blurb waiting. One area opens at a time (opens by itself when only one is waiting). Click a blurb to copy it whole, /start line included. It leaves the card at once and Undo shows for 4 s.
+- Blurbs are files in `%LOCALAPPDATA%\notch\handoffs`. Used ones move to `handoffs\used` with a line in `used.log`, never deleted. Code in `notch/handoffs.py`, drawing in `draw_hand` in ui.py.
+- `hooks/handoff.py <area> "<title>"` with the blurb on stdin is what /wrap and /checkpoint call. Standard library only. If the notch is off (no fresh notch.alive) it still saves the blurb, then puts it on the clipboard and opens Sticky Notes, and prints "notch off".
+- Many areas at once, rows shrink so the card fits. Window is now 320 tall (was 280), the clear part passes clicks through.
+- Sound output picker. The screen and triangle icon at the end of the volume row opens a row of 4 devices, Laptop, AirPods, Sony and Living room (living room speaker, Windows calls it JBL Speaker). Beats left out (Marcus no longer uses them). Weather row unchanged. Row closes when the card closes.
+- One tap connects a paired Bluetooth device that is off, then sets it as the Windows default for all three roles. The connect uses the Bluetooth driver's one shot reconnect (IKsControl, KSPROPERTY_ONESHOT_RECONNECT), so no window or settings page opens. Waits up to 10 s, else the icon shows "Could not connect" for 4 s. Green is the output playing now, a pulsing ring is connecting. Code in `notch/sound.py`, device names in DEVICES there.
+- Any other default output (for example the USB headset) leaves all four icons unlit.
+- Fixes after Marcus's first test (Dec 4). The sound button shows on every song card, also with nothing playing (top right, row under the header), so it works for YouTube and any app. The open card keeps its tallest size as hover area until the mouse leaves, so it no longer closes when it shrinks on a flip, fold or Undo. Spotify reads time out after 3 s and retry, a read stuck while Spotify was starting left the card blank.
+- Tap the lit device again to untoggle it. Sound goes back to the output that played before (the USB wired USB headphones today), or any other output that is on. Wired headphones are never one of the four (Marcus Dec 4). Combi renamed Living room, the living room speaker.
+
+## Added Dec 6, Reminders card
+- New card page right after Handoffs (song, Handoffs, Reminders, Today, Week). 320 wide so the lines fit.
+- Top list, reminders dated today and open past due ones from `01 Brain/Reminders.md`. The 8:01 recap ticks each reminder after it emails it, so today's show even when ticked, dimmed (Marcus picked this Dec 6).
+- Tasks, open lines in `01 Brain/Tasks.md` with a due date of today or earlier (read from "due Sun Dec 6" in the bracket at the end).
+- Coming up, open reminders in the next 7 days with the day name.
+- Red dot and date for past due, yellow for today, area colour for tasks, grey for coming up. All Inter, like every left side card (Marcus Dec 6, Geist Mono stays only on the right side Claude bubble). Each list shows a few rows, the caption has the full count.
+- Click a row to open it (whole line, context, Done and Tomorrow), or hover for quick "done" and "tmrw". Every row has Tomorrow (Marcus Dec 6). Done writes [x] on that one line. Tomorrow re-opens a reminder dated tomorrow, or changes a task's "due" date to tomorrow. A reminder the recap already ticked is only hidden for today (`%LOCALAPPDATA%\notch\reminders_hidden.json`), the file is not touched. Undo shows for 5 s.
+- Every write reads the file fresh, needs the full line to match, and swaps that one line only, keeping every other byte. If another terminal changed the line, nothing is written and the card says so.
+- Count badge on the closed pill, red when anything is past due, yellow when it is only today's. No auto open. Files are read every 2 minutes and right after each tap.
+- Code in `notch/reminders.py`, drawing in `draw_rem` in ui.py, tests in `tests/test_reminders.py` (run `.venv\Scripts\python -m pytest tests`).

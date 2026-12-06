@@ -1,0 +1,2462 @@
+"""The notch window. Design B, Split Activities (final Dec 3).
+Black song pill in the middle, terminal bubble to its right.
+Everything is painted by hand so the shapes can morph smoothly."""
+import ctypes
+import logging
+import math
+import time
+
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetricsF, QLinearGradient,
+                           QPainter, QPainterPath, QPen, QRadialGradient)
+from PySide6.QtWidgets import QWidget
+
+log = logging.getLogger("notch")
+
+# ---- look -------------------------------------------------------------
+BLACK = QColor("#000000")
+WHITE = QColor("#FFFFFF")
+MUTED = QColor("#D1D1D6")   # secondary text, kept bright on purpose
+LINE = QColor("#2C2C2E")
+GREEN = QColor("#30D158")
+BLUE = QColor("#0A84FF")   # just finished, blue not yellow so it stands apart from green
+RED = QColor("#FF453A")
+YELLOW = QColor("#FFD60A")
+SPOTIFY = QColor("#1ED760")
+GREY = QColor("#636366")
+SECONDARY = QColor("#8E8E93")   # Apple secondary label, section captions (audit Dec 5)
+DOT = {"working": GREEN, "done": BLUE, "needs": RED, "idle": GREY}
+
+TOP = 6          # gap from the top edge of the screen
+GAP = 8          # gap between pill and bubble
+WIN_W, WIN_H = 760, 364   # taller so an open Handoffs area shows all its blurbs (Dec 5)
+SOUND_ROW = 58             # device row height when the sound button is on
+OUTPUTS = [("laptop", "Laptop", "laptop"), ("airpods", "AirPods", "buds"),
+           ("sony", "Sony", "speaker"), ("living", "Living room", "boombox")]   # living room speaker
+
+# fixed sizes from the design page: (width, height, corner)
+OPEN_PAD, ART_R = 18, 14          # card corner = ART_R + OPEN_PAD
+# tightened Dec 4 (Marcus, too much open black), was 300 wide, 248 and 178 tall
+OPEN_W, OPEN_H_SONG, OPEN_H_EMPTY = 252, 226, 164   # second squeeze, Marcus "slightly more"
+FOOT = 16            # page dots under both card faces (Handoffs card, Dec 4)
+HAND_HEAD, HAND_SEC, HAND_ROW = 80, 30, 26   # head holds the Start chat row (Dec 5)
+UNDO_FOR = 4.0       # seconds the Undo shows after a blurb is copied
+AREA_ORDER = ("pega", "rcig", "career", "cfa", "courses", "events", "life", "ai")
+AREA_NAME = {"pega": "Pega", "rcig": "RCIG", "career": "Career", "cfa": "CFA",
+             "courses": "Courses", "events": "Events", "life": "Life", "ai": "AI"}
+AREA_COLOR = {"pega": "#FF9F0A", "rcig": "#0A84FF", "career": "#30D158", "cfa": "#FFD60A",
+              "courses": "#64D2FF", "events": "#FF375F", "life": "#66D4CF", "ai": "#BF5AF2"}
+PILL = {"rest": (150, 36, 18), "open": (OPEN_W, OPEN_H_SONG, OPEN_PAD + ART_R),
+        "hand": (OPEN_W, OPEN_H_EMPTY, OPEN_PAD + ART_R),
+        "cover": (36, 36, 18), "talk": (340, 44, 22),
+        "today": (OPEN_W, 0, OPEN_PAD + ART_R), "week": (OPEN_W, 0, OPEN_PAD + ART_R),
+        "rem": (320, 0, OPEN_PAD + ART_R)}
+FACES = ("song", "hand", "rem", "today", "week")   # pages of the card, swipe or dots (rem added Dec 6)
+CARDS = ("open", "hand", "rem", "today", "week")   # pill modes that are an open card
+REM_W, REM_ROW, REM_CAP = 320, 24, 22     # Reminders card, next to Handoffs (Marcus Dec 6)
+REM_MAX = {"due": 4, "tasks": 3, "coming": 2}   # rows shown per list, the caption has the full count
+REM_FLASH = 5.0      # seconds the Done or Tomorrow line with Undo stays
+BUBBLE_MAIL = (190, 36, 18)
+START_LETTERS = {"pega": "P", "rcig": "R", "career": "Ca", "cfa": "CF",
+                 "courses": "Co", "events": "E", "life": "L", "ai": "AI"}
+BUBBLE_ALERT = (170, 36, 18)
+ASK_W, ASK_H = 380, 128
+BUBBLE_LIST_W, LIST_ROW, LIST_HEAD, LIST_PAD = 360, 40, 44, 20
+LIST_MAX_ROWS = 5   # was 6, room for the token strip (Dec 5)
+TOKENS_H = 40       # token strip under the terminal list (Marcus Dec 5)
+CD_ROW = 44         # one row of countdowns on the Today card (Marcus Dec 5)
+STATS_W, STATS_H = 400, 300   # token stats card, wide for the heatmap (Marcus Dec 5)
+CAP_W, CAP_ROW = 460, 30      # Brain capture card, Alt+Space (Marcus picked design 2 Card, Dec 5)
+WEEK_H = 268                  # Where did my week go card, 4th face (Dec 5)
+INBOX_H = 222                 # Inbox swipe card, type inbox in the capture card (Dec 5)
+HEAT_COLS, HEAT_CELL, HEAT_GAP = 22, 12, 3   # about 5 months of square days, narrow card (Dec 5)
+HEAT_AHEAD = 4      # weeks kept ahead of today once it rolls
+
+CLOSE_DELAY = 0.25   # seconds the pill stays open after the mouse leaves
+HIDE_AFTER = 10.0    # seconds the notch stays after the mouse leaves the top area
+WAKE_ZONE_H = 14     # the top strip of the screen that wakes the notch
+
+FAMILY = "Inter"        # main font, bold and bright (Marcus, Dec 4)
+MONO = "Geist Mono"      # typewriter font for the terminal list details
+
+
+REGULAR = QFont.DemiBold   # plain text is semibold, titles are bold
+
+
+def font(size, weight=None, family=None):
+    f = QFont(family or FAMILY)
+    f.setPixelSize(size)
+    f.setWeight(REGULAR if weight is None else weight)
+    try:  # variable font files need the weight set on the axis too
+        f.setVariableAxis(QFont.Tag("wght"), float((REGULAR if weight is None else weight).value))
+    except Exception:
+        pass
+    f.setHintingPreference(QFont.PreferNoHinting)
+    return f
+
+
+def squircle(r: QRectF, rad: float) -> QPainterPath:
+    """Rounded rect with smooth Apple style corners."""
+    x, y, w, h = r.x(), r.y(), r.width(), r.height()
+    p = QPainterPath()
+    if w <= 0.5 or h <= 0.5:
+        return p
+    rad = max(0.0, min(rad, w / 2, h / 2))
+    e = min(rad * 1.4, w / 2, h / 2)              # where the curve starts
+    blend = 0.0 if rad == 0 else max(0.0, min(1.0, (rad * 1.4 - e) / (rad * 0.4)))
+    c = e * (0.30 + 0.148 * blend)                # handle length
+    p.moveTo(x + e, y)
+    p.lineTo(x + w - e, y)
+    p.cubicTo(x + w - c, y, x + w, y + c, x + w, y + e)
+    p.lineTo(x + w, y + h - e)
+    p.cubicTo(x + w, y + h - c, x + w - c, y + h, x + w - e, y + h)
+    p.lineTo(x + e, y + h)
+    p.cubicTo(x + c, y + h, x, y + h - c, x, y + h - e)
+    p.lineTo(x, y + e)
+    p.cubicTo(x, y + c, x + c, y, x + e, y)
+    p.closeSubpath()
+    return p
+
+
+def weather_icon(p, r, kind, day=True):
+    """Small drawn weather icons: clear, partly, cloud, fog, rain, snow, storm."""
+    x, y, w = r.x(), r.y(), r.width()
+    # Colours (Marcus Dec 4, no more all gray). Warm sun, pale gold moon,
+    # soft blue white cloud, darker slate cloud for rain, snow and storm.
+    sun, sun_edge, moon = QColor("#FFD60A"), QColor("#FF9F0A"), QColor("#FFE7A3")
+    if kind in ("rain", "storm"):
+        cloud_c = QColor("#8E9BB3")
+    elif kind == "snow":
+        cloud_c = QColor("#C9D6E8")
+    elif kind == "partly":
+        cloud_c = QColor("#F2F6FC")
+    else:
+        cloud_c = QColor("#D5E0EE")
+    p.save()
+    p.setPen(Qt.NoPen)
+
+    def body(cx, cy, rad):
+        if day:
+            g = QRadialGradient(QPointF(cx - rad * 0.3, cy - rad * 0.3), rad * 1.4)
+            g.setColorAt(0, sun)
+            g.setColorAt(1, sun_edge)
+            p.setBrush(g)
+            p.drawEllipse(QPointF(cx, cy), rad, rad)
+            pen = QPen(sun_edge, w * 0.07)
+            pen.setCapStyle(Qt.RoundCap)
+            p.setPen(pen)
+            for k in range(8):
+                a = k * math.pi / 4
+                p.drawLine(QPointF(cx + math.cos(a) * rad * 1.45, cy + math.sin(a) * rad * 1.45),
+                           QPointF(cx + math.cos(a) * rad * 1.85, cy + math.sin(a) * rad * 1.85))
+            p.setPen(Qt.NoPen)
+        else:
+            m = QPainterPath()
+            m.addEllipse(QPointF(cx, cy), rad * 1.3, rad * 1.3)
+            c = QPainterPath()
+            c.addEllipse(QPointF(cx + rad * 0.75, cy - rad * 0.55), rad * 1.1, rad * 1.1)
+            p.fillPath(m.subtracted(c), moon)
+
+    def cloud(ox, oy, s):
+        c = QPainterPath()
+        c.setFillRule(Qt.WindingFill)
+        c.addEllipse(QRectF(ox, oy + s * 0.35, s * 0.5, s * 0.45))
+        c.addEllipse(QRectF(ox + s * 0.2, oy + s * 0.1, s * 0.55, s * 0.6))
+        c.addEllipse(QRectF(ox + s * 0.5, oy + s * 0.3, s * 0.45, s * 0.5))
+        c.addRoundedRect(QRectF(ox + s * 0.15, oy + s * 0.45, s * 0.65, s * 0.35), s * 0.1, s * 0.1)
+        p.fillPath(c.simplified(), cloud_c)
+
+    if kind == "clear":
+        body(x + w / 2, y + w / 2, w * 0.26)
+    elif kind == "partly":
+        body(x + w * 0.38, y + w * 0.36, w * 0.18)
+        cloud(x + w * 0.15, y + w * 0.3, w * 0.85)
+    else:
+        top = kind in ("rain", "snow", "storm")
+        cloud(x, y + (0 if top else w * 0.08), w)
+        if kind == "rain":
+            pen = QPen(QColor("#40A9FF"), w * 0.08)
+            pen.setCapStyle(Qt.RoundCap)
+            p.setPen(pen)
+            for k in range(3):
+                bx = x + w * (0.3 + k * 0.2)
+                p.drawLine(QPointF(bx, y + w * 0.86), QPointF(bx - w * 0.06, y + w * 1.0))
+        elif kind == "snow":
+            p.setBrush(QColor("#BFE6FF"))
+            for k in range(3):
+                p.drawEllipse(QPointF(x + w * (0.3 + k * 0.2), y + w * 0.93), w * 0.05, w * 0.05)
+        elif kind == "storm":
+            b = QPainterPath()
+            b.moveTo(x + w * 0.52, y + w * 0.7)
+            b.lineTo(x + w * 0.38, y + w * 0.92)
+            b.lineTo(x + w * 0.5, y + w * 0.92)
+            b.lineTo(x + w * 0.42, y + w * 1.08)
+            b.lineTo(x + w * 0.64, y + w * 0.82)
+            b.lineTo(x + w * 0.52, y + w * 0.82)
+            b.closeSubpath()
+            p.fillPath(b, sun)
+        elif kind == "fog":
+            pen = QPen(QColor("#A9B4C4"), w * 0.07)
+            pen.setCapStyle(Qt.RoundCap)
+            p.setPen(pen)
+            for k in range(2):
+                yy = y + w * (0.9 + k * 0.12)
+                p.drawLine(QPointF(x + w * 0.15, yy), QPointF(x + w * 0.85, yy))
+    p.restore()
+
+
+class Spring:
+    """One animated number. Light bounce, settles in about half a second."""
+
+    def __init__(self, v, k=260.0, damp=0.82):
+        self.v, self.t, self.vel = float(v), float(v), 0.0
+        self.k, self.c = k, 2 * math.sqrt(k) * damp
+
+    def step(self, dt):
+        a = self.k * (self.t - self.v) - self.c * self.vel
+        self.vel += a * dt
+        self.v += self.vel * dt
+        if abs(self.t - self.v) < 0.05 and abs(self.vel) < 0.5:
+            self.v, self.vel = self.t, 0.0
+
+    def busy(self):
+        return self.v != self.t or self.vel != 0.0
+
+
+class Shape:
+    """Width, height and corner of one piece, all springs."""
+
+    def __init__(self, w, h, r):
+        self.w, self.h, self.r = Spring(w), Spring(h), Spring(r)
+        self.mode = None          # what is drawn inside
+        self.old_mode = None
+        self.fade = 1.0           # 0 to 1 cross fade between old and new
+        self.slide = 0            # page flips slide sideways, -1 or 1, 0 just fades
+        self.next_slide = 0
+
+    def target(self, w, h, r):
+        self.w.t, self.h.t, self.r.t = w, h, r
+
+    def set_mode(self, m):
+        if m != self.mode:
+            self.old_mode, self.mode, self.fade = self.mode, m, 0.0
+            self.slide, self.next_slide = self.next_slide, 0
+
+    def step(self, dt):
+        for s in (self.w, self.h, self.r):
+            s.step(dt)
+        if self.fade < 1.0:
+            self.fade = min(1.0, self.fade + dt / 0.35)
+
+    def busy(self):
+        return any(s.busy() for s in (self.w, self.h, self.r)) or self.fade < 1.0
+
+
+class NotchWindow(QWidget):
+    control = Signal(str)  # prev, playpause, next, shuffle, repeat
+    volume = Signal(float)  # Spotify volume 0 to 1 from the slider
+    opened = Signal()       # the song card opened, time to read the volume
+    answer = Signal(str)    # allow, deny or vscode for the oldest permission ask
+    seen = Signal(str)     # a finished terminal was looked at
+    handoff = Signal(str, str)   # ("copy" or "undo", blurb id)
+    output = Signal(str)         # sound output picked, a key from sound.DEVICES
+    jump = Signal(str)           # open this chat in VS Code, by session id (Dec 5)
+    act = Signal(str, str)       # start, journal, night, file, brain, mail (Dec 5)
+    rem = Signal(str, object)    # tick, snooze or undo plus the reminder or task dict (Dec 6)
+
+    def __init__(self, state):
+        super().__init__(None)
+        self.state = state
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+                            | Qt.Tool | Qt.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WA_NoSystemBackground)
+        self.setFixedSize(WIN_W, WIN_H)
+        self.setMouseTracking(True)
+
+        self.pill = Shape(*PILL["rest"])
+        self.bub = Shape(0, 36, 18)
+        self.bub_on = Spring(0.0)          # 0 hidden, 1 shown
+        self.hover = None                  # None, "pill", "bubble"
+        self.left_at = 0.0
+        self.t0 = time.monotonic()
+        self.last = self.t0
+        self.buttons = {}                  # control name to rect, open state only
+        self.ticker_x = 0.0
+        self.shown = Spring(1.0, k=200.0, damp=1.0)   # whole notch, 0 hidden, 1 shown
+        self.last_near = time.monotonic()             # last time the mouse was up top
+        self.click_through = False
+        self.dragging = False              # volume slider held down
+        self.slider = None                 # volume slider rect, open state only
+        self.flash = ("", 0.0)             # short message like "Link copied" and when
+        self.ask_buttons = {}              # allow, deny, vscode rects on the ask card
+        self.face = "song"                 # song or hand, which side of the open card
+        self.open_area = None              # the one Handoffs area unfolded
+        self.undo_info = None              # (blurb id, label, time) after a copy
+        self.wheel_acc, self.wheel_last, self.wheel_armed = 0.0, 0.0, True
+        self.sound_open = False            # device row under the volume, toggled by the button
+        self.row_rects = {}                # terminal id to its row in the list, for clicks
+        self.bub_face = "list"             # list or stats, the token card (Dec 5)
+        self.bub_dots = {}                 # list and stats page dots under the bubble
+        self.odo = None                    # odometer value shown, rolls up to the real total
+        self.cap = None                    # Brain capture controller, set by app.py (Dec 5)
+        self.inbox = None                  # Inbox swipe, set by app.py
+        self.keys = None                   # key catcher, holds the inbox toast line
+        self.cap_buttons = {}              # result rows on the capture card
+        self.rem_items = []                # rows on the Reminders card, by index
+        self.rem_flash = None              # (message, time) after a tick or snooze
+        self.rem_open = None               # the reminder line opened by a click
+
+        self.timer = QTimer(self)
+        self.timer.setTimerType(Qt.PreciseTimer)
+        self.timer.timeout.connect(self.tick)
+        self.timer.start(16)
+        state.changed.connect(self.relayout)
+        self.relayout()
+
+    # ---- placement ------------------------------------------------------
+    def showEvent(self, e):
+        super().showEvent(e)
+        # never shows up in screen share, recordings or screenshots (Marcus Dec 4)
+        WDA_EXCLUDEFROMCAPTURE = 0x11
+        ctypes.windll.user32.SetWindowDisplayAffinity(int(self.winId()), WDA_EXCLUDEFROMCAPTURE)
+
+    def place_on(self, screen):
+        g = screen.geometry()
+        self.move(int(g.x() + (g.width() - WIN_W) / 2), g.y())
+
+    # ---- what each piece should look like right now --------------------
+    def bubble_dots(self):
+        ts = self.state.d.terminals
+        return ([t for t in ts if t.status == "working"]
+                + [t for t in ts if t.status == "done" and not t.seen])
+
+    def relayout(self):
+        d = self.state.d
+        needs = self.state.needs()
+        dots = self.bubble_dots()
+        has_bubble = bool(dots or needs or d.session_pct is not None)
+
+        if self.cap and self.cap.active and self.cap.mode == "inbox" and self.inbox:
+            ib = self.inbox
+            key = (ib.i, len(ib.items), ib.loading, ib.status)
+            if key != getattr(self, "inbox_key", None):     # new email, slide the card
+                self.inbox_key = key
+                face = "inboxB" if self.pill.mode == "inboxA" else "inboxA"
+                self.inbox_faces = getattr(self, "inbox_faces", {})
+                self.inbox_faces[face] = ib.current()
+                if self.pill.mode in ("inboxA", "inboxB"):
+                    self.pill.next_slide = ib.last_dir
+                self.pill.set_mode(face)
+            h = INBOX_H if ib.current() else 150
+            self.pill.target(CAP_W, h, OPEN_PAD + ART_R)
+            self.bub_on.t = 0.0
+            self.timer.start(16)
+            return
+        if self.cap and self.cap.active:          # Brain capture card wins over everything
+            self.inbox_key = None
+            if self.cap.flash:
+                self.pill.target(self.chip_w(self.cap.flash) + 10, 40, 20)
+                self.pill.set_mode("capdone")
+            else:
+                self.pill.target(CAP_W, self.cap_h(), OPEN_PAD + ART_R)
+                self.pill.set_mode("cap")
+            self.bub_on.t = 0.0
+            self.timer.start(16)
+            return
+        card = {"hand": "hand", "rem": "rem", "today": "today", "week": "week"}.get(self.face, "open")
+        if d.asks and not d.dictating:
+            pm = card if self.hover == "pill" else "rest"
+            bm = "ask"
+        elif d.dictating:
+            pm, bm = "talk", None
+        elif self.hover == "bubble" and d.terminals and (needs or not d.mails):
+            # a waiting mail keeps its bubble under the mouse so a click opens it
+            pm, bm = "cover", ("stats" if self.bub_face == "stats" and d.tokens else "list")
+            for t in d.terminals:
+                if t.status == "done" and not t.seen:
+                    t.seen = True
+                    self.seen.emit(t.id)
+        elif self.hover == "pill":
+            pm, bm = card, ("alert" if needs else "mail" if d.mails else "dots") if (has_bubble or d.mails) else None
+        else:
+            pm, bm = "rest", ("alert" if needs else "mail" if d.mails else "dots") if (has_bubble or d.mails) else None
+        if self.hover != "bubble":
+            self.bub_face = "list"
+        if pm not in CARDS:           # closed card starts on the song side again
+            self.face, self.open_area, self.sound_open = "song", None, False
+            self.hold_h = 0.0
+
+        w, h, r = PILL[pm]
+        just_opened = pm in CARDS and self.pill.mode not in CARDS
+        if pm == "open":
+            h = (OPEN_H_SONG if d.track.title else OPEN_H_EMPTY) + FOOT
+            if self.sound_open:          # picker works with or without Spotify (Marcus Dec 4)
+                h += SOUND_ROW
+        if pm == "hand":
+            h = self.hand_layout()[0]
+        if pm == "today":
+            h = self.today_h()
+        if pm == "week":
+            h = WEEK_H
+        if pm == "rem":
+            h = self.rem_layout()[0]
+        if pm == "talk":
+            w = 380
+        if pm == "rest" and d.track.title:
+            tw = QFontMetricsF(font(12, QFont.Bold)).horizontalAdvance(d.track.title)
+            w = max(96, min(190, 38 + tw + 16))      # fits the title, no dead space (audit)
+        if pm == "rest" and not d.track.title:
+            w, h, r = 36, 36, 18          # nothing playing, just the Spotify logo (Dec 4)
+        self.pill.target(w, h, r)
+        self.pill.set_mode(pm)
+        if just_opened:          # after set_mode, so the volume update cannot loop back here
+            QTimer.singleShot(0, self.opened.emit)
+        if bm == "dots":
+            self.bub.target(max(52, 28 + self.dots_w(dots) + self.pct_gap()
+                                + self.pct_w()), 36, 18)
+        elif bm == "alert":
+            self.bub.target(self.chip_w(self.alert_text()), 36, 18)
+        elif bm == "mail":
+            self.bub.target(self.chip_w(self.mail_text()), 36, 18)
+        elif bm == "ask":
+            self.bub.target(ASK_W, ASK_H, 26)
+        elif bm == "list":
+            rows = min(len(d.terminals), LIST_MAX_ROWS)
+            extra = TOKENS_H + FOOT + 4 if d.tokens else 0      # token strip and page dots (Dec 5)
+            self.bub.target(BUBBLE_LIST_W, LIST_HEAD + rows * LIST_ROW + 12 + extra, 28)
+        elif bm == "stats":
+            self.bub.target(STATS_W, STATS_H, 28)
+        if bm:
+            self.bub.set_mode(bm)
+        self.bub_on.t = 1.0 if bm else 0.0
+        self.timer.start(16)
+
+    def alert_text(self):
+        n = self.state.needs()
+        return f"{n[0].area} needs you" if n else ""
+
+    def mail_text(self):
+        m = self.state.d.mails
+        if not m:
+            return ""
+        who = (m[0].get("who") or "Someone").split()[0]
+        return f"{who} replied" + (f"  +{len(m) - 1}" if len(m) > 1 else "")
+
+    def chip_w(self, text):
+        """Dot, words, even padding. Never wider than it needs (audit Dec 5)."""
+        return min(260, 29 + QFontMetricsF(font(12, QFont.Bold)).horizontalAdvance(text) + 16)
+
+    # -- bubble pieces: dots, then the session percent
+    def dots_w(self, dots):
+        n = len(dots)
+        return n * 7 + (n - 1) * 5 if n else 0
+
+    def pct_text(self):
+        v = self.state.d.session_pct
+        return "" if v is None else f"{int(round(v))}%"
+
+    def pct_color(self):
+        """Session % colour, green under 80, yellow 80 to 89, red 90 and up (Marcus Dec 4)."""
+        v = self.state.d.session_pct or 0
+        return RED if v >= 90 else (YELLOW if v >= 80 else GREEN)
+
+    def pct_w(self):
+        t = self.pct_text()
+        return QFontMetricsF(font(13, QFont.Bold)).horizontalAdvance(t) if t else 0
+
+    def pct_gap(self):
+        return 8 if self.pct_text() and self.bubble_dots() else 0
+
+    def tok_text(self):
+        """Today's tokens for the small bubble (Marcus Dec 5)."""
+        from .tokens import short
+        tk = self.state.d.tokens
+        return short(tk.get("today", 0)) if tk else ""
+
+    def tok_w(self):
+        """Bolt, gap and today's tokens, plus the gap before it."""
+        t = self.tok_text()
+        if not t:
+            return 0
+        lead = 10 if (self.pct_text() or self.bubble_dots()) else 0
+        return lead + 12 + QFontMetricsF(font(13, QFont.Bold)).horizontalAdvance(t)
+
+    # -- Handoffs card: folded list of areas, one area open at a time
+    def hand_groups(self):
+        groups = {}
+        for b in self.state.d.handoffs:
+            groups.setdefault(b.get("area"), []).append(b)
+        return [(a, groups[a]) for a in AREA_ORDER if a in groups]
+
+    def hand_layout(self):
+        """Card height and rows, each row (kind, data, y offset from the card top).
+        kind is sec (area row) or blurb. Kept inside the window height."""
+        P = OPEN_PAD
+        groups = self.hand_groups()
+        if self.open_area not in [a for a, _ in groups]:
+            self.open_area = None
+        rows, y = [], P + HAND_HEAD
+        self.sec_h = HAND_SEC
+        if not groups:
+            return P + HAND_HEAD + 40 + FOOT + 8, rows
+        avail = WIN_H - TOP - 4 - (P + HAND_HEAD + FOOT + 12)
+        n = len(groups)
+        opened = dict(groups).get(self.open_area, [])
+        need = len(opened) * HAND_ROW + 4 if opened else 0
+        # an open area gets room for every blurb, the other area rows shrink to make it
+        self.sec_h = sec = max(22, min(HAND_SEC, (avail - need) // n))
+        room = avail - n * sec - 4
+        for a, items in groups:
+            rows.append(("sec", (a, items), y))
+            y += sec
+            if a == self.open_area:
+                # newest first, as many as fit
+                for b in list(reversed(items))[:max(1, room // HAND_ROW)]:
+                    rows.append(("blurb", b, y))
+                    y += HAND_ROW
+                y += 4
+        return y + FOOT + 12, rows
+
+    def undo_active(self):
+        return self.undo_info and time.monotonic() - self.undo_info[2] < UNDO_FOR
+
+    # ---- geometry of the two pieces in window coordinates ---------------
+    def rects(self):
+        """Song pill on the left, Claude bubble on the right. When the pill hides
+        it shrinks away and the bubble slides into the middle (Marcus Dec 4)."""
+        k = max(0.0, min(1.0, self.shown.v))
+        pw, ph = self.pill.w.v * k, self.pill.h.v
+        on = max(0.0, min(1.0, self.bub_on.v))
+        bw = self.bub.w.v * on
+        total = pw + (GAP * k + bw if on > 0.01 else 0)
+        x0 = (WIN_W - total) / 2
+        pr = QRectF(x0, TOP, pw, ph)
+        br = QRectF(x0 + pw + GAP * k, TOP, bw, self.bub.h.v)
+        return pr, br, on
+
+    # ---- animation loop -------------------------------------------------
+    def tick(self):
+        now = time.monotonic()
+        dt = min(0.05, now - self.last)
+        self.last = now
+        self.check_hover(now)
+        for s in (self.pill, self.bub):
+            s.step(dt)
+        self.bub_on.step(dt)
+        talking = self.state.d.dictating
+        alert = bool(self.state.needs() or self.state.d.asks or self.state.d.mails)
+        # auto hide: show while the mouse is up top, a terminal needs you or you talk
+        if self.hover is not None or self.in_wake_zone():
+            self.last_near = now
+        capping = bool(self.cap and self.cap.active)
+        want = talking or alert or capping or (now - self.last_near) < HIDE_AFTER
+        self.shown.t = 1.0 if want else 0.0
+        self.shown.step(dt)
+        self.set_click_through(self.shown.v < 0.05 and not self.state.d.asks)
+        if talking:
+            self.ticker_x += dt * 40
+        rolling = self.roll_odo(dt)
+        self.update()
+        idle = not (self.pill.busy() or self.bub.busy() or self.bub_on.busy()
+                    or self.shown.busy())
+        flashing = (time.monotonic() - self.flash[1] < 1.8 or self.undo_active()
+                    or bool(self.state.d.sound.get("busy")))
+        if idle and not talking and not alert and not flashing and not rolling and not capping and self.hover is None:
+            self.timer.start(120)   # slow poll for hover, saves battery
+        elif self.timer.interval() != 16:
+            self.timer.start(16)
+
+    def roll_odo(self, dt):
+        """Odometer eases up to the real total after each rescan. True while moving."""
+        goal = (self.state.d.tokens or {}).get("all")
+        if goal is None:
+            return False
+        if self.odo is None or self.odo > goal:
+            self.odo = float(goal)
+        gap = goal - self.odo
+        if gap < 1:
+            self.odo = float(goal)
+            return False
+        self.odo += max(gap * min(1.0, dt * 1.4), min(gap, 7919 * dt * 60))
+        return self.bub.mode == "stats"
+
+    def in_wake_zone(self):
+        p = self.mapFromGlobal(QCursor.pos())
+        return 0 <= p.x() < WIN_W and -2 <= p.y() < WAKE_ZONE_H
+
+    def set_click_through(self, on):
+        """When hidden, clicks pass straight to whatever is under the notch."""
+        if on == self.click_through:
+            return
+        self.click_through = on
+        hwnd = int(self.winId())
+        GWL_EXSTYLE, WS_EX_TRANSPARENT, WS_EX_LAYERED = -20, 0x20, 0x80000
+        u = ctypes.windll.user32
+        st = u.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        st = (st | WS_EX_TRANSPARENT | WS_EX_LAYERED) if on else (st & ~WS_EX_TRANSPARENT)
+        u.SetWindowLongW(hwnd, GWL_EXSTYLE, st)
+
+    def check_hover(self, now):
+        if self.cap and self.cap.active:          # the capture card ignores the mouse position
+            return
+        if self.shown.v < 0.6 and not self.bub_on.t:   # nothing on screen, no hover
+            if self.hover is not None:
+                self.hover = None
+                self.relayout()
+            return
+        p = self.mapFromGlobal(QCursor.pos())
+        pt = QPointF(p)
+        pr, br, on = self.rects()
+        if self.pill.mode in CARDS:
+            # the card can shrink under the cursor (flip, fold, Undo), so keep the
+            # tallest size it had as hover area until the mouse leaves (Marcus Dec 4)
+            self.hold_h = max(getattr(self, "hold_h", 0.0), pr.height())
+            pr = QRectF(pr.x(), pr.y(), pr.width(), self.hold_h)
+        new = None
+        if pr.adjusted(-4, -TOP, 4, 4).contains(pt):
+            new = "pill"
+        elif on > 0.5 and br.adjusted(-4, -TOP, 4, 4).contains(pt):
+            new = "bubble"
+        if self.dragging:
+            new = "pill"
+        if new is None and self.hover is not None:
+            if self.left_at == 0.0:
+                self.left_at = now
+            if now - self.left_at < CLOSE_DELAY:
+                return
+        self.left_at = 0.0
+        if new != self.hover:
+            self.hover = new
+            self.relayout()
+
+    # ---- clicks ---------------------------------------------------------
+    def mousePressEvent(self, e):
+        if self.cap and self.cap.active and self.cap.mode == "inbox" and self.keys:
+            # the Archive, Later, Task, Open and Undo words are buttons too (Marcus Dec 6)
+            for (k, ch), r in getattr(self, "inbox_btns", {}).items():
+                if r.contains(e.position()):
+                    log.info("inbox click %s", ch or k)
+                    self.keys.inbox_key(k, ch)
+                    self.keys.changed.emit()
+                    self.relayout()
+                    return
+            return
+        if self.cap and self.cap.active:
+            for i, r in self.cap_buttons.items():
+                if r.contains(e.position()):
+                    self.act.emit("caprow", str(i))
+            return
+        if self.bub.mode == "ask":
+            for name, r in self.ask_buttons.items():
+                if r.adjusted(-4, -4, 4, 4).contains(e.position()):
+                    self.answer.emit(name)
+                    if name == "vscode" and self.state.d.asks:      # and take him to that chat
+                        self.jump.emit(self.state.d.asks[0].get("sid", ""))
+                    return
+        # click a terminal, or the red needs you bubble, to go to that chat (Marcus Dec 5)
+        _, br, on = self.rects()
+        if on > 0.5 and br.contains(e.position()):
+            if self.bub.mode in ("list", "stats"):
+                for face, r in self.bub_dots.items():
+                    if r.contains(e.position()):
+                        if face != self.bub_face:
+                            self.bub.next_slide = 1 if face == "stats" else -1
+                            self.bub_face = face
+                            self.relayout()
+                        return
+            if self.bub.mode == "list":
+                for tid, r in self.row_rects.items():
+                    if r.contains(e.position()):
+                        self.jump.emit(tid)
+                        return
+            elif self.bub.mode == "mail" and self.state.d.mails:
+                self.act.emit("mail", self.state.d.mails[0].get("msgid", ""))
+                return
+            elif self.bub.mode == "alert" and self.state.needs():
+                self.jump.emit(self.state.needs()[0].id)
+                return
+        if self.pill.mode in CARDS:
+            pos = e.position()
+            if (self.pill.mode == "open" and self.slider
+                    and self.slider.adjusted(-4, -10, 4, 10).contains(pos)):
+                self.dragging = True
+                self.set_volume_at(pos.x())
+                return
+            for name, r in self.buttons.items():
+                exact = ":" in name or name == "undo"      # card rows sit close, no slack
+                if (r if exact else r.adjusted(-6, -6, 6, 6)).contains(pos):
+                    self.press(name)
+                    return
+
+    def press(self, name):
+        if name.startswith("face:"):
+            self.flip(name[5:])
+        elif name.startswith("sec:"):
+            a = name[4:]
+            self.open_area = None if self.open_area == a else a
+            self.relayout()
+        elif name.startswith("copy:"):
+            hid = name[5:]
+            b = next((b for b in self.state.d.handoffs if b.get("id") == hid), None)
+            if b:
+                label = f"{AREA_NAME.get(b.get('area'), '')}, {b.get('title', '')}"
+                self.undo_info = (hid, label, time.monotonic())
+                self.handoff.emit("copy", hid)
+        elif name.startswith("start:"):
+            self.act.emit("start", name[6:])
+        elif name.startswith("journal:"):
+            self.act.emit("journal", name[8:])
+        elif name == "night":
+            on = (self.state.d.today or {}).get("night_on")
+            if on is not None:
+                self.act.emit("night", "off" if on else "on")
+        elif name.startswith("file:"):
+            files = (self.state.d.today or {}).get("files", [])
+            i = int(name[5:])
+            if i < len(files):
+                self.act.emit("file", files[i][1])
+        elif name == "brain":
+            self.act.emit("brain", "")
+        elif name == "out":
+            self.sound_open = not self.sound_open
+            self.relayout()
+        elif name.startswith("dev:"):
+            self.output.emit(name[4:])
+        elif name.startswith(("rtick:", "rsnooze:")):
+            kind, i = name.split(":")
+            i = int(i)
+            if i < len(self.rem_items):
+                self.rem.emit("tick" if kind == "rtick" else "snooze", self.rem_items[i])
+        elif name.startswith("ropen:"):
+            i = int(name[6:])
+            if i < len(self.rem_items):
+                line = self.rem_items[i]["line"]
+                self.rem_open = None if self.rem_open == line else line
+                self.relayout()
+        elif name == "rundo":
+            self.rem.emit("undo", {})
+            self.rem_flash = None
+            self.update()
+        elif name == "undo":
+            if self.undo_active():
+                self.handoff.emit("undo", self.undo_info[0])
+            self.undo_info = None
+            self.update()
+        else:
+            self.control.emit(name)
+
+    def flip(self, face=None, step=1):
+        """Song card, Handoffs card, Today card, and round again."""
+        new = face or FACES[(FACES.index(self.face) + step) % len(FACES)]
+        if new != self.face:
+            self.pill.next_slide = 1 if FACES.index(new) > FACES.index(self.face) else -1
+        self.face = new
+        if self.face == "hand" and self.open_area is None:
+            g = self.hand_groups()
+            if len(g) == 1:                       # only one area waiting, open it
+                self.open_area = g[0][0]
+        self.relayout()
+
+    def wheelEvent(self, e):
+        """Sideways trackpad swipe or mouse wheel over the open card flips it.
+        One flip per gesture. Over the terminal list it flips to the token stats
+        card and back the same way (Marcus Dec 5)."""
+        on_bubble = self.hover == "bubble" and self.bub.mode in ("list", "stats")
+        if self.pill.mode not in CARDS and not on_bubble:
+            return
+        now = time.monotonic()
+        if now - self.wheel_last > 0.3:
+            self.wheel_acc, self.wheel_armed = 0.0, True
+        self.wheel_last = now
+        d = e.angleDelta()
+        self.wheel_acc += d.x() if abs(d.x()) > abs(d.y()) else d.y()
+        if self.wheel_armed and abs(self.wheel_acc) >= 60:
+            self.wheel_armed = False
+            if on_bubble:
+                if self.state.d.tokens:
+                    self.bub_face = "list" if self.bub_face == "stats" else "stats"
+                    self.bub.next_slide = 1 if self.bub_face == "stats" else -1
+                    self.relayout()
+            else:
+                self.flip(step=-1 if self.wheel_acc > 0 else 1)
+
+    def mouseMoveEvent(self, e):
+        if self.dragging:
+            self.set_volume_at(e.position().x())
+
+    def mouseReleaseEvent(self, e):
+        self.dragging = False
+
+    def set_volume_at(self, px):
+        r = self.slider
+        v = max(0.0, min(1.0, (px - r.x()) / r.width()))
+        self.state.d.volume = v
+        self.volume.emit(v)
+        self.update()
+
+    # ---- painting -------------------------------------------------------
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.TextAntialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        pr, br, on = self.rects()
+        k = max(0.0, min(1.0, self.shown.v))
+        if k > 0.01:
+            # the pill hides by shrinking up into the top edge and fading
+            p.save()
+            c = pr.center()
+            p.translate(c.x(), TOP)
+            p.scale(0.55 + 0.45 * k, 0.55 + 0.45 * k)
+            p.translate(-c.x(), -TOP - (1 - k) * 30)
+            full = QRectF(c.x() - self.pill.w.v / 2, pr.y(), self.pill.w.v, pr.height())
+            self.draw_piece(p, self.pill, full, k, self.draw_pill)
+            p.restore()
+        if on > 0.01 and br.width() > 1:
+            if self.bub.mode in ("alert", "ask", "mail"):
+                self.draw_glow(p, br, self.bub.r.v, BLUE if self.bub.mode == "mail" else RED)
+            self.draw_piece(p, self.bub, br, on, self.draw_bubble)
+        p.end()
+
+    def draw_piece(self, p, shape, rect, alpha, painter_fn):
+        path = squircle(rect, shape.r.v)
+        p.save()
+        p.setOpacity(alpha)
+        p.fillPath(path, BLACK)
+        p.setPen(QPen(QColor(255, 255, 255, 18), 1))
+        p.drawPath(path)
+        p.setClipPath(path)
+        f = shape.fade
+        e = 1 - (1 - f) ** 3                      # ease out, like iOS paging
+        dx = 36 * shape.slide
+        if shape.old_mode and f < 1.0:
+            p.save()
+            p.translate(-dx * e, 0)
+            p.setOpacity(alpha * max(0.0, 1 - f / 0.4))
+            painter_fn(p, shape.old_mode, rect)
+            p.restore()
+        p.save()
+        p.translate(dx * (1 - e), 0)
+        p.setOpacity(alpha * max(0.0, min(1.0, (f - 0.15 if shape.slide else f - 0.25) / 0.75)))
+        painter_fn(p, shape.mode, rect)
+        p.restore()
+        p.restore()
+
+    def draw_glow(self, p, r, rad, colour=RED):
+        pulse = 0.65 + 0.35 * math.sin((time.monotonic() - self.t0) * 3.2)
+        p.save()
+        for i in range(10, 0, -1):
+            c = QColor(colour)
+            c.setAlphaF(0.05 * pulse * (11 - i) / 10)
+            p.setPen(QPen(c, i * 2.2))
+            p.drawPath(squircle(r, rad))
+        c = QColor(colour)
+        c.setAlphaF(0.95)
+        p.setPen(QPen(c, 2))
+        p.drawPath(squircle(r.adjusted(-1, -1, 1, 1), rad + 1))
+        p.restore()
+
+    # -- pill content
+    def draw_pill(self, p, mode, r):
+        d = self.state.d
+        x, y = r.x(), r.y()
+        badge = 0
+        if mode == "rest" and not d.track.title:
+            self.spotify_logo(p, QRectF(x + 7, y + 7, 22, 22))
+        elif mode == "rest":
+            self.art(p, QRectF(x + 8, y + 7, 22, 22), 7)
+            p.setFont(font(12, QFont.Bold))
+            p.setPen(WHITE)
+            self.text(p, QRectF(x + 38, y, r.width() - 38 - 14 - badge, 36), d.track.title or "Nothing playing")
+        elif mode == "cover":
+            self.art(p, QRectF(x + 7, y + 7, 22, 22), 7)
+        elif mode == "open":
+            self.draw_open(p, x, y)
+            self.draw_foot(p, r, "song")
+        elif mode == "hand":
+            self.draw_hand(p, r)
+            self.draw_foot(p, r, "hand")
+        elif mode == "rem":
+            self.draw_rem(p, r)
+            self.draw_foot(p, r, "rem")
+        elif mode == "today":
+            self.draw_today(p, r)
+            self.draw_foot(p, r, "today")
+        elif mode == "week":
+            self.draw_week(p, r)
+            self.draw_foot(p, r, "week")
+        elif mode == "cap":
+            self.draw_cap(p, r)
+        elif mode == "capdone":
+            self.draw_capdone(p, r)
+        elif mode in ("inboxA", "inboxB"):
+            self.draw_inbox(p, r, getattr(self, "inbox_faces", {}).get(mode), mode == self.pill.mode)
+        elif mode == "talk":
+            pulse = 0.55 + 0.45 * math.sin((time.monotonic() - self.t0) * 5)
+            c = QColor(RED)
+            c.setAlphaF(pulse)
+            p.setBrush(c)
+            p.setPen(Qt.NoPen)
+            p.drawEllipse(QRectF(x + 16, y + 18.5, 7, 7))
+            # padlock icon, open while holding, closed once locked (Marcus Dec 4)
+            self.padlock(p, QRectF(x + r.width() - 30, y + 13, 16, 18), d.locked)
+            right = 38
+            self.ticker(p, QRectF(x + 32, y, r.width() - 32 - right, 44),
+                        d.caption or "Listening")
+
+    def draw_open(self, p, x, y):
+        """The song card. Song row, controls, volume and share, then weather.
+        With nothing playing it is just the Spotify logo, the words and weather."""
+        d = self.state.d
+        t = d.track
+        P, W = OPEN_PAD, OPEN_W
+        self.art(p, QRectF(x + P, y + P, 52, 52), ART_R)
+        p.setPen(WHITE)
+        p.setFont(font(14, QFont.Bold))
+        tw = W - P * 2 - 66 - (0 if t.title else 26)     # room for the sound button
+        self.text(p, QRectF(x + P + 66, y + P + 4, tw, 22), t.title or "Nothing playing")
+        p.setPen(MUTED)
+        p.setFont(font(12))
+        self.text(p, QRectF(x + P + 66, y + P + 26, tw, 18),
+                  t.artist if t.title else "Spotify")
+        # cover art or Spotify logo opens the Spotify app (Marcus Dec 4)
+        self.buttons, self.slider = {"spotify": QRectF(x + P, y + P, 52, 52)}, None
+        if not t.title:
+            # sound output button top right when nothing plays (Marcus Dec 4)
+            self.buttons["out"] = QRectF(x + W - P - 20, y + P + 17, 18, 18)
+            self.output_icon(p, self.buttons["out"], self.sound_open)
+        if t.title:
+            cy, cx = y + 88, x + W / 2
+            self.buttons |= {"shuffle": QRectF(x + P + 8, cy - 9, 18, 18),
+                            "prev": QRectF(cx - 44, cy - 8, 16, 16),
+                            "playpause": QRectF(cx - 10, cy - 10, 20, 20),
+                            "next": QRectF(cx + 28, cy - 8, 16, 16),
+                            "repeat": QRectF(x + W - P - 28, cy - 9, 18, 18)}
+            for name in ("prev", "playpause", "next"):
+                self.icon(p, name, self.buttons[name], t.playing)
+            self.toggle(p, "shuffle", self.buttons["shuffle"], t.shuffle, t.can_shuffle, smart=t.shuffle == 2)
+            self.toggle(p, "repeat", self.buttons["repeat"], t.repeat != 0, t.can_repeat, t.repeat == 1)
+            # volume row: speaker and slider (share removed, Marcus Dec 4)
+            vy = y + 118
+            self.speaker(p, QRectF(x + P + 8, vy - 8, 16, 16))
+            self.slider = QRectF(x + P + 34, vy - 2, W - P * 2 - 34 - 40, 4)
+            # sound output button at the end, opens the device row (Marcus Dec 4)
+            self.buttons["out"] = QRectF(x + W - P - 20, vy - 9, 18, 18)
+            self.output_icon(p, self.buttons["out"], self.sound_open)
+            v = d.volume
+            p.setPen(Qt.NoPen)
+            p.setBrush(LINE if v is not None else QColor(44, 44, 46, 120))
+            p.drawRoundedRect(self.slider, 2, 2)
+            if v is not None:
+                fill = QRectF(self.slider.x(), self.slider.y(), self.slider.width() * v, 4)
+                p.setBrush(WHITE)
+                p.drawRoundedRect(fill, 2, 2)
+                p.drawEllipse(QPointF(fill.right(), vy), 6, 6)
+            line_y = y + 138
+            if self.sound_open:
+                self.draw_outputs(p, x, line_y)
+                line_y += SOUND_ROW
+        else:
+            line_y = y + 78
+            if self.sound_open:
+                self.draw_outputs(p, x, line_y)
+                line_y += SOUND_ROW
+        p.fillRect(QRectF(x + P, line_y, W - P * 2, 1), LINE)
+        colw = (W - P * 2) / 2
+        wy = line_y + 12
+        for i, c in enumerate((d.cities or [])[:2]):
+            cx0 = x + P + i * colw
+            p.setPen(MUTED)
+            p.setFont(font(12))
+            p.drawText(QRectF(cx0, wy, colw, 16), Qt.AlignCenter, c.name)
+            p.setFont(font(20, QFont.Bold))
+            tw = QFontMetricsF(p.font()).horizontalAdvance(c.temp)
+            iw = 26 if c.icon else 0     # icon and words for both cities (Marcus, Dec 4)
+            sx = cx0 + (colw - tw - iw) / 2
+            if c.icon:
+                weather_icon(p, QRectF(sx, wy + 22, 22, 22), c.icon, c.day)
+            p.setPen(WHITE)
+            p.drawText(QRectF(sx + iw, wy + 19, tw + 4, 28), Qt.AlignVCenter | Qt.AlignLeft, c.temp)
+            if c.desc:
+                p.setPen(MUTED)
+                p.setFont(font(12))
+                p.drawText(QRectF(cx0, wy + 48, colw, 16), Qt.AlignCenter, c.desc)
+
+    def draw_foot(self, p, r, face):
+        """Two page dots at the bottom, or the Undo line right after a copy."""
+        cy = r.bottom() - 13
+        if face == "rem" and self.rem_flash_on():
+            P = OPEN_PAD
+            msg = self.rem_flash[0]
+            if msg and msg != "Undone" and not msg.startswith("Already"):
+                ur = QRectF(r.right() - P - 40, cy - 10, 40, 20)
+                self.buttons["rundo"] = ur
+                p.setFont(font(12, QFont.Bold))
+                p.setPen(BLUE)
+                p.drawText(ur, Qt.AlignVCenter | Qt.AlignRight, "Undo")
+            p.setPen(MUTED if msg else RED)
+            p.setFont(font(11))
+            self.text(p, QRectF(r.x() + P, cy - 10, r.width() - P * 2 - 48, 20),
+                      msg or "Line changed in the Brain, try again")
+            return
+        if face == "hand" and self.undo_active():
+            P = OPEN_PAD
+            ur = QRectF(r.right() - P - 40, cy - 10, 40, 20)
+            self.buttons["undo"] = ur
+            p.setFont(font(12, QFont.Bold))
+            p.setPen(BLUE)
+            p.drawText(ur, Qt.AlignVCenter | Qt.AlignRight, "Undo")
+            p.setPen(MUTED)
+            p.setFont(font(11))
+            self.text(p, QRectF(r.x() + P, cy - 10, r.width() - P * 2 - 48, 20),
+                      "Copied " + self.undo_info[1])
+            return
+        cx = r.center().x()
+        p.setPen(Qt.NoPen)
+        for i, f in enumerate(FACES):
+            dx = cx - (len(FACES) - 1) * 6 + i * 12
+            p.setBrush(WHITE if f == face else GREY)
+            p.drawEllipse(QPointF(dx, cy), 3, 3)
+            self.buttons[f"face:{f}"] = QRectF(dx - 6, cy - 11, 12, 22)
+
+    def draw_hand(self, p, r):
+        """Handoffs card. Areas fold, one opens at a time, click a blurb to copy it."""
+        self.buttons, self.slider = {}, None
+        x, y, W, P = r.x(), r.y(), OPEN_W, OPEN_PAD
+        items = self.state.d.handoffs
+        p.setPen(WHITE)
+        p.setFont(font(14, QFont.Bold))
+        p.drawText(QRectF(x + P, y + P - 4, 120, 22), Qt.AlignVCenter | Qt.AlignLeft, "Handoffs")
+        if items:
+            self.badge(p, x + W - P, y + P + 7, str(len(items)))
+        self.caption(p, QRectF(x + P, y + P + 22, 120, 14), "New chat")
+        self.draw_start_row(p, x, y + P + 40, W, P)
+        h, rows = self.hand_layout()
+        if not rows:
+            p.setPen(MUTED)
+            p.setFont(font(12))
+            p.drawText(QRectF(x + P, y + P + HAND_HEAD, W - P * 2, 36), Qt.AlignCenter,
+                       "Nothing waiting")
+            return
+        m = QPointF(self.mapFromGlobal(QCursor.pos()))
+        for kind, data, oy in rows:
+            ry = y + oy
+            if ry + 20 > r.bottom() - FOOT:          # still growing, skip rows not shown yet
+                break
+            if kind == "sec":
+                a, its = data
+                rect = QRectF(x + P - 6, ry, W - P * 2 + 12, self.sec_h)
+                self.buttons[f"sec:{a}"] = rect
+                p.fillRect(QRectF(x + P, ry, W - P * 2, 1), QColor("#1C1C1E"))
+                if rect.contains(m):
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor("#1C1C1E"))
+                    p.drawRoundedRect(rect.adjusted(0, 2, 0, -2), 8, 8)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(AREA_COLOR.get(a, "#8E8E93")))
+                p.drawEllipse(QRectF(x + P + 2, ry + self.sec_h / 2 - 3.5, 7, 7))
+                p.setPen(WHITE)
+                p.setFont(font(13, QFont.Bold))
+                name = AREA_NAME.get(a, a)
+                p.drawText(QRectF(x + P + 17, ry, 120, self.sec_h), Qt.AlignVCenter | Qt.AlignLeft, name)
+                nw = QFontMetricsF(p.font()).horizontalAdvance(name)
+                self.badge(p, x + P + 17 + nw + 8, ry + self.sec_h / 2, str(len(its)), left=True)
+                self.chevron(p, x + W - P - 6, ry + self.sec_h / 2, a == self.open_area)
+            else:
+                rect = QRectF(x + P - 6, ry, W - P * 2 + 12, HAND_ROW)
+                self.buttons[f"copy:{data.get('id')}"] = rect
+                hov = rect.contains(m)
+                if hov:
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor("#1C1C1E"))
+                    p.drawRoundedRect(rect.adjusted(0, 1, 0, -1), 8, 8)
+                p.setFont(font(11))
+                hint = "copy"
+                hw = QFontMetricsF(p.font()).horizontalAdvance(hint)
+                p.setPen(GREEN if hov else GREY)
+                p.drawText(QRectF(x + W - P - hw, ry, hw + 2, HAND_ROW), Qt.AlignVCenter, hint)
+                p.setPen(WHITE if hov else MUTED)
+                p.setFont(font(12))
+                self.text(p, QRectF(x + P + 17, ry, W - P * 2 - 17 - hw - 8, HAND_ROW),
+                          data.get("title") or "Handoff")
+
+    # -- Reminders card (Dec 6). Today and past due, tasks due, next 7 days.
+    def rem_count(self):
+        return (self.state.d.reminders or {}).get("count", 0)
+
+    def rem_flash_on(self):
+        return self.rem_flash and time.monotonic() - self.rem_flash[1] < REM_FLASH
+
+    def rem_done(self, msg):
+        """Called by the app when a tick or snooze lands, "" when it failed."""
+        self.rem_flash = (msg, time.monotonic())
+        self.update()
+        QTimer.singleShot(int(REM_FLASH * 1000) + 50, self.update)
+
+    def rem_badge(self, p, r):
+        """Due count at the right end of the closed pill. Red when something is
+        past due, yellow when it is only today's."""
+        data = self.state.d.reminders or {}
+        n = data.get("count", 0)
+        late = bool(data.get("past")) or any(t["date"] < data.get("today_iso", "") for t in data.get("tasks", []))
+        s = str(n) if n < 100 else "99"
+        p.setFont(font(11, QFont.Bold))
+        bw = max(18, QFontMetricsF(p.font()).horizontalAdvance(s) + 10)
+        br = QRectF(r.right() - 9 - bw, r.center().y() - 9, bw, 18)
+        p.setPen(Qt.NoPen)
+        p.setBrush(RED if late else YELLOW)
+        p.drawRoundedRect(br, 9, 9)
+        p.setPen(WHITE if late else QColor("#000000"))
+        p.drawText(br, Qt.AlignCenter, s)
+
+    def rem_open_h(self, item):
+        """Height of an opened row, the whole line and its context wrapped, plus buttons."""
+        w = REM_W - OPEN_PAD * 2 - 15
+        bold = QFontMetricsF(font(12, QFont.Bold))
+        h = min(5 * bold.lineSpacing(),            # 5 lines at most, so the buttons stay on the card
+                bold.boundingRect(QRectF(0, 0, w, 400), Qt.TextWordWrap, item["what"]).height())
+        if item.get("ctx"):
+            h += 4 + min(4 * QFontMetricsF(font(11)).lineSpacing(), QFontMetricsF(font(11)).boundingRect(
+                QRectF(0, 0, w, 400), Qt.TextWordWrap, item["ctx"]).height())
+        return 8 + h + 10 + 26 + 8
+
+    def rem_layout(self):
+        """Height and rows. Rows are (kind, item or caption, y offset, height)."""
+        data = self.state.d.reminders or {}
+        due = (data.get("past") or []) + (data.get("today") or [])
+        tasks, coming = data.get("tasks") or [], data.get("coming") or []
+        lines = {i["line"] for i in due + tasks + coming}
+        if self.rem_open not in lines:
+            self.rem_open = None
+        opened = self.rem_open is not None
+
+        def build(caps):
+            rows, y = [], OPEN_PAD + 30
+            if not due and not tasks:
+                rows.append(("empty", "Nothing due today", y, 34))
+                y += 34
+            groups = [("", due, "due"), ("Tasks", tasks, "tasks"), ("Coming up", coming, "coming")]
+            for cap, its, k in groups:
+                if not its:
+                    continue
+                shown = its[:caps[k]]
+                if opened and self.rem_open not in {i["line"] for i in shown}:
+                    hit = [i for i in its if i["line"] == self.rem_open]
+                    shown = shown[:-1] + hit if hit else shown     # keep the opened one in view
+                if cap:
+                    y += 4
+                    rows.append(("cap", f"{cap}  {len(its)}" if len(its) > len(shown) else cap, y, REM_CAP))
+                    y += REM_CAP
+                for i in shown:
+                    h = self.rem_open_h(i) if i["line"] == self.rem_open else REM_ROW
+                    rows.append(("row", i, y, h))
+                    y += h
+                if not cap and len(its) > len(shown):
+                    rows.append(("more", f"{len(its) - len(shown)} more", y, 18))
+                    y += 18
+            return y + 6 + FOOT + 12, rows
+
+        # an opened row can make the card too tall for the window. Trim the other
+        # lists a row at a time, never the list holding the opened row (it used to
+        # drop Coming up whole, so an opened Coming up row vanished, Marcus Dec 6)
+        caps = dict(REM_MAX)
+        home = next((k for k, its in (("due", due), ("tasks", tasks), ("coming", coming))
+                     if any(i["line"] == self.rem_open for i in its)), None)
+        h, rows = build(caps)
+        for floor in (1, 0):
+            for k in ("coming", "tasks", "due"):
+                while h > WIN_H - 10 and k != home and caps[k] > floor:
+                    caps[k] -= 1
+                    h, rows = build(caps)
+        if h > WIN_H - 10 and home:          # still too tall, the opened row's own list shrinks too
+            caps[home] = 1
+            h, rows = build(caps)
+        return h, rows
+
+    def draw_rem(self, p, r):
+        """Reminders card. Click a row to open it (whole line, context, Done and
+        Tomorrow buttons), hover a closed row for quick done and tmrw (Marcus Dec 6)."""
+        from datetime import date
+        self.buttons, self.slider = {}, None
+        data = self.state.d.reminders or {}
+        x, y, W, P = r.x(), r.y(), REM_W, OPEN_PAD
+        m = QPointF(self.mapFromGlobal(QCursor.pos()))
+        p.setPen(WHITE)
+        p.setFont(font(14, QFont.Bold))
+        p.drawText(QRectF(x + P, y + P - 4, 140, 22), Qt.AlignVCenter, "Reminders")
+        if data.get("count"):
+            self.badge(p, x + W - P, y + P + 7, str(data["count"]))
+        today = data.get("today_iso") or date.today().isoformat()
+        self.rem_items = []
+        for kind, item, oy, rh in self.rem_layout()[1]:
+            ry = y + oy
+            if ry + 18 > r.bottom() - FOOT:          # still growing, skip rows not shown yet
+                break
+            if kind == "empty":
+                p.setPen(MUTED)
+                p.setFont(font(12))
+                p.drawText(QRectF(x + P, ry, W - P * 2, 28), Qt.AlignVCenter, item)
+                continue
+            if kind == "cap":
+                self.caption(p, QRectF(x + P, ry + 2, 160, 16), item)
+                continue
+            if kind == "more":
+                p.setPen(SECONDARY)
+                p.setFont(font(11))
+                p.drawText(QRectF(x + P + 15, ry, 160, 16), Qt.AlignVCenter, item)
+                continue
+            idx = len(self.rem_items)
+            self.rem_items.append(item)
+            is_open = item["line"] == self.rem_open
+            rect = QRectF(x + P - 6, ry, W - P * 2 + 12, rh)
+            hov = rect.contains(m)
+            late = item["date"] < today
+            upcoming = item["date"] > today
+            col = (RED if late else GREY if upcoming
+                   else QColor(AREA_COLOR.get(item.get("area"), "#FFD60A")) if item["kind"] == "task" else YELLOW)
+            d = date.fromisoformat(item["date"])
+            day = ("today" if item["date"] == today else f"{d:%a}" if upcoming else f"{d:%b} {d.day}")
+            if is_open:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor("#1C1C1E"))
+                p.drawRoundedRect(rect.adjusted(0, 1, 0, -1), 10, 10)
+                p.setBrush(col)
+                p.drawEllipse(QRectF(x + P + 2, ry + 8 + 5, 6, 6))
+                tw = W - P * 2 - 15
+                p.setFont(font(12, QFont.Bold))
+                p.setPen(WHITE)
+                fmb = QFontMetricsF(p.font())
+                th = min(5 * fmb.lineSpacing(),
+                         fmb.boundingRect(QRectF(0, 0, tw, 400), Qt.TextWordWrap, item["what"]).height())
+                p.save()
+                p.setClipRect(QRectF(x + P + 15, ry + 8, tw, th))
+                p.drawText(QRectF(x + P + 15, ry + 8, tw, 400), Qt.TextWordWrap | Qt.AlignLeft, item["what"])
+                p.restore()
+                cy = ry + 8 + th
+                if item.get("ctx"):
+                    p.setFont(font(11))
+                    p.setPen(SECONDARY)
+                    ch = min(4 * QFontMetricsF(font(11)).lineSpacing(), QFontMetricsF(p.font()).boundingRect(
+                        QRectF(0, 0, tw, 400), Qt.TextWordWrap, item["ctx"]).height())
+                    p.save()
+                    p.setClipRect(QRectF(x + P + 15, cy + 4, tw, ch))
+                    p.drawText(QRectF(x + P + 15, cy + 4, tw, 400), Qt.TextWordWrap | Qt.AlignLeft, item["ctx"])
+                    p.restore()
+                    cy += 4 + ch
+                # buttons, Done and Tomorrow, plus the day at the right
+                by = cy + 10
+                bx = x + P + 15
+                # every row has Tomorrow, tasks too (Marcus Dec 6)
+                acts = [("Done", f"rtick:{idx}", GREEN), ("Tomorrow", f"rsnooze:{idx}", BLUE)]
+                p.setFont(font(12, QFont.Bold))
+                for label, key, c in acts:
+                    bw = QFontMetricsF(p.font()).horizontalAdvance(label) + 22
+                    br = QRectF(bx, by, bw, 26)
+                    self.buttons[key] = br
+                    on = br.contains(m)
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor(255, 255, 255, 46 if on else 22))
+                    p.drawRoundedRect(br, 13, 13)
+                    p.setPen(c)
+                    p.drawText(br, Qt.AlignCenter, label)
+                    bx += bw + 8
+                p.setFont(font(11))
+                p.setPen(RED if late else SECONDARY)
+                p.drawText(QRectF(x + W - P - 90, by, 90, 26), Qt.AlignVCenter | Qt.AlignRight, day)
+                self.buttons[f"ropen:{idx}"] = QRectF(rect.x(), rect.y(), rect.width(), by - rect.y() - 2)
+                continue
+            if hov:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor("#1C1C1E"))
+                p.drawRoundedRect(rect.adjusted(0, 1, 0, -1), 8, 8)
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            p.drawEllipse(QRectF(x + P + 2, ry + REM_ROW / 2 - 3, 6, 6))
+            p.setFont(font(11))
+            fm = QFontMetricsF(p.font())
+            if hov:                                   # quick actions, the row itself opens it
+                acts = [("tmrw", f"rsnooze:{idx}"), ("done", f"rtick:{idx}")]   # every row (Marcus Dec 6)
+                ax = x + W - P
+                for label, key in reversed(acts):
+                    aw = fm.horizontalAdvance(label)
+                    ar = QRectF(ax - aw - 4, ry, aw + 8, REM_ROW)
+                    self.buttons[key] = ar
+                    on = ar.contains(m)
+                    p.setPen(GREEN if on and label == "done" else BLUE if on else MUTED)
+                    p.drawText(QRectF(ax - aw, ry, aw + 2, REM_ROW), Qt.AlignVCenter, label)
+                    ax -= aw + 12
+                right = x + W - P - ax + 4
+            else:
+                lw = fm.horizontalAdvance(day)
+                p.setPen(RED if late else SECONDARY)
+                p.drawText(QRectF(x + W - P - lw, ry, lw + 2, REM_ROW), Qt.AlignVCenter, day)
+                right = lw + 8
+            self.buttons[f"ropen:{idx}"] = rect          # after the actions, so they win the click
+            p.setFont(font(12))
+            p.setPen(WHITE if hov else (SECONDARY if item.get("done") else MUTED))
+            self.text(p, QRectF(x + P + 15, ry, W - P * 2 - 15 - right, REM_ROW), item["what"])
+
+    def badge(self, p, x, cy, s, left=False):
+        """Small grey count pill. Right aligned at x unless left is set."""
+        p.setFont(font(11, QFont.Bold))
+        tw = QFontMetricsF(p.font()).horizontalAdvance(s)
+        bw = max(18, tw + 12)
+        br = QRectF(x if left else x - bw, cy - 8, bw, 16)
+        p.setPen(Qt.NoPen)
+        p.setBrush(LINE)
+        p.drawRoundedRect(br, 8, 8)
+        p.setPen(MUTED)
+        p.drawText(br, Qt.AlignCenter, s)
+
+    def chevron(self, p, cx, cy, up):
+        pen = QPen(MUTED, 1.8)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.save()
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        k = -1 if up else 1
+        path = QPainterPath()
+        path.moveTo(cx - 4, cy - 2 * k)
+        path.lineTo(cx, cy + 2 * k)
+        path.lineTo(cx + 4, cy - 2 * k)
+        p.drawPath(path)
+        p.restore()
+
+    # -- sound output picker
+    def draw_outputs(self, p, x, top):
+        """Four round device icons under the volume. Green is playing now, a
+        pulsing ring is connecting, red says Could not connect."""
+        snd = self.state.d.sound
+        P, W = OPEN_PAD, OPEN_W
+        colw = (W - P * 2) / len(OUTPUTS)
+        pulse = 0.4 + 0.6 * abs(math.sin((time.monotonic() - self.t0) * 4))
+        for i, (key, label, kind) in enumerate(OUTPUTS):
+            cx = x + P + colw * (i + 0.5)
+            c = QRectF(cx - 15, top + 6, 30, 30)
+            self.buttons[f"dev:{key}"] = QRectF(cx - colw / 2, top + 2, colw, SOUND_ROW - 4)
+            lit = snd.get("current") == key
+            p.setPen(Qt.NoPen)
+            p.setBrush(GREEN if lit else QColor("#1C1C1E"))
+            p.drawEllipse(c)
+            if snd.get("busy") == key:
+                col = QColor(WHITE)
+                col.setAlphaF(pulse)
+                p.setPen(QPen(col, 2))
+                p.setBrush(Qt.NoBrush)
+                p.drawEllipse(c.adjusted(-1, -1, 1, 1))
+            elif snd.get("failed") == key:
+                p.setPen(QPen(RED, 2))
+                p.setBrush(Qt.NoBrush)
+                p.drawEllipse(c.adjusted(-1, -1, 1, 1))
+            self.device_icon(p, c.adjusted(7, 7, -7, -7), kind, BLACK if lit else WHITE)
+            failed = snd.get("failed") == key
+            p.setPen(RED if failed else (WHITE if lit else MUTED))
+            p.setFont(font(9 if "\n" in label or failed else 10, QFont.Bold if lit else None))
+            p.drawText(QRectF(cx - 34, top + 38, 68, 22), Qt.AlignHCenter | Qt.AlignTop,
+                       "Could not\nconnect" if failed else label)
+
+    def output_icon(self, p, r, on):
+        """AirPlay style output icon, a screen with a triangle under it."""
+        s = r.width() / 24.0
+        ox, oy = r.x(), r.y()
+        col = GREEN if on else MUTED
+        pen = QPen(col, 1.8)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.save()
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        path = QPainterPath()
+        path.moveTo(ox + 7 * s, oy + 17 * s)
+        path.lineTo(ox + 3 * s, oy + 17 * s)
+        path.lineTo(ox + 3 * s, oy + 4 * s)
+        path.lineTo(ox + 21 * s, oy + 4 * s)
+        path.lineTo(ox + 21 * s, oy + 17 * s)
+        path.lineTo(ox + 17 * s, oy + 17 * s)
+        p.drawPath(path)
+        tri = QPainterPath()
+        tri.moveTo(ox + 12 * s, oy + 13 * s)
+        tri.lineTo(ox + 17.5 * s, oy + 21 * s)
+        tri.lineTo(ox + 6.5 * s, oy + 21 * s)
+        tri.closeSubpath()
+        p.fillPath(tri, col)
+        p.restore()
+
+    def device_icon(self, p, r, kind, col):
+        """Line icons for laptop, earbuds, speaker and boombox, on a 16 box."""
+        s = r.width() / 16.0
+        ox, oy = r.x(), r.y()
+        P = lambda a, b: QPointF(ox + a * s, oy + b * s)
+        R = lambda a, b, w, h: QRectF(ox + a * s, oy + b * s, w * s, h * s)
+        pen = QPen(col, 1.5)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.save()
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        if kind == "laptop":
+            p.drawRoundedRect(R(2.5, 3, 11, 7.5), 1.2 * s, 1.2 * s)
+            p.drawLine(P(0.5, 13), P(15.5, 13))
+        elif kind == "buds":
+            for bx in (3.5, 12.5):
+                p.drawEllipse(QPointF(ox + bx * s, oy + 5 * s), 2.6 * s, 2.6 * s)
+                p.drawLine(P(bx, 7.6), P(bx, 14))
+        elif kind == "speaker":
+            p.drawRoundedRect(R(3.5, 1, 9, 14), 2 * s, 2 * s)
+            p.drawEllipse(QPointF(ox + 8 * s, oy + 9.5 * s), 2.8 * s, 2.8 * s)
+            p.drawPoint(P(8, 4))
+        else:   # boombox
+            p.drawRoundedRect(R(0.5, 5, 15, 9), 2 * s, 2 * s)
+            p.drawEllipse(QPointF(ox + 4.5 * s, oy + 9.5 * s), 2.3 * s, 2.3 * s)
+            p.drawEllipse(QPointF(ox + 11.5 * s, oy + 9.5 * s), 2.3 * s, 2.3 * s)
+            path = QPainterPath()
+            path.moveTo(P(4, 5))
+            path.lineTo(P(4, 2))
+            path.lineTo(P(12, 2))
+            path.lineTo(P(12, 5))
+            p.drawPath(path)
+        p.restore()
+
+    # -- bubble content
+    def draw_bubble(self, p, mode, r):
+        d = self.state.d
+        x, y = r.x(), r.y()
+        if mode == "dots":
+            dots = self.bubble_dots()
+            w = self.dots_w(dots) + self.pct_gap() + self.pct_w()
+            sx = x + (r.width() - w) / 2
+            p.setPen(Qt.NoPen)
+            for i, t in enumerate(dots):
+                p.setBrush(DOT[t.status])
+                p.drawEllipse(QRectF(sx + i * 12, y + 14.5, 7, 7))
+            if self.pct_text():
+                p.setPen(self.pct_color())
+                p.setFont(font(13, QFont.Bold))
+                px = sx + self.dots_w(dots) + self.pct_gap()
+                p.drawText(QRectF(px, y, self.pct_w() + 2, 36), Qt.AlignVCenter | Qt.AlignLeft,
+                           self.pct_text())
+        elif mode == "alert":
+            t = self.state.needs()[0] if self.state.needs() else None
+            p.setPen(Qt.NoPen)
+            p.setBrush(RED)
+            p.drawEllipse(QRectF(x + 14, y + 14.5, 7, 7))
+            p.setPen(WHITE)
+            p.setFont(font(12, QFont.Bold))
+            self.text(p, QRectF(x + 29, y, r.width() - 29 - 12, 36), self.alert_text())
+        elif mode == "mail":
+            a = d.mails[0] if d.mails else {}
+            p.setPen(Qt.NoPen)
+            p.setBrush(BLUE)
+            p.drawEllipse(QRectF(x + 14, y + 14.5, 7, 7))
+            p.setPen(WHITE)
+            p.setFont(font(12, QFont.Bold))
+            self.text(p, QRectF(x + 29, y, r.width() - 29 - 12, 36), self.mail_text())
+        elif mode == "ask":
+            self.draw_ask(p, x, y)
+        elif mode == "stats":
+            self.draw_stats(p, x, y)
+            self.bubble_dots_foot(p, r, "stats")
+        elif mode == "list":
+            W, P = BUBBLE_LIST_W, LIST_PAD
+            n = len(d.terminals)
+            p.setPen(WHITE)
+            p.setFont(font(14, QFont.Bold))
+            p.drawText(QRectF(x + P, y + 12, 160, 22), Qt.AlignVCenter, "Claude Code")
+            self.badge(p, x + W - P, y + 23, str(n))
+            self.row_rects = {}
+            for i, t in enumerate(d.terminals[:LIST_MAX_ROWS]):
+                ry = y + LIST_HEAD + i * LIST_ROW
+                self.row_rects[t.id] = QRectF(x + 8, ry - 4, W - 16, LIST_ROW)
+                p.setPen(Qt.NoPen)
+                p.setBrush(DOT.get(t.status, GREY))
+                p.drawEllipse(QRectF(x + P, ry + 6, 7, 7))
+                status = {"working": "Working", "done": "Done", "idle": "Idle",
+                          "needs": "Needs you"}.get(t.status, t.status)
+                p.setFont(font(12, family=MONO))
+                sw = QFontMetricsF(p.font()).horizontalAdvance(status)
+                p.setPen(MUTED)
+                p.drawText(QRectF(x + W - P - sw, ry, sw + 2, 18), Qt.AlignVCenter, status)
+                tx = x + P + 17
+                tw = W - P - 10 - sw - (tx - x)
+                p.setPen(WHITE)
+                p.setFont(font(12, QFont.Bold))
+                self.text(p, QRectF(tx, ry, tw, 18), t.area)
+                p.setPen(MUTED)
+                p.setFont(font(12, family=MONO))
+                self.text(p, QRectF(tx, ry + 17, tw, 18), t.task)
+            if d.tokens:
+                self.draw_tokens(p, x, y + LIST_HEAD + min(len(d.terminals), LIST_MAX_ROWS) * LIST_ROW + 4)
+                self.bubble_dots_foot(p, r, "list")
+
+    def draw_tokens(self, p, x, ty):
+        """All time tokens and today, under the open terminals (Marcus Dec 5)."""
+        from .tokens import short
+        tk, W, P = self.state.d.tokens, BUBBLE_LIST_W, LIST_PAD
+        p.setPen(LINE)
+        p.drawLine(QPointF(x + P, ty), QPointF(x + W - P, ty))
+        cy = ty + TOKENS_H / 2 + 1
+        self.bolt(p, QRectF(x + P, cy - 8, 11, 16), GREEN)
+        p.setPen(WHITE)
+        p.setFont(font(13, QFont.Bold))
+        a = short(tk.get("all", 0))
+        aw = QFontMetricsF(p.font()).horizontalAdvance(a)
+        p.drawText(QRectF(x + P + 18, cy - 10, aw + 2, 20), Qt.AlignVCenter, a)
+        p.setPen(MUTED)
+        p.setFont(font(11, family=MONO))
+        p.drawText(QRectF(x + P + 24 + aw, cy - 10, 140, 20), Qt.AlignVCenter, "tokens all time")
+        p.setPen(GREEN)
+        p.drawText(QRectF(x + W - P - 140, cy - 10, 140, 20), Qt.AlignVCenter | Qt.AlignRight,
+                   f"+{short(tk.get('today', 0))} today")
+
+    def bubble_dots_foot(self, p, r, face):
+        """Two page dots under the terminal list and the stats card, same as the
+        song card. Tap one or swipe (Marcus Dec 5)."""
+        cx, cy = r.center().x(), r.bottom() - 13
+        p.setPen(Qt.NoPen)
+        self.bub_dots = {}
+        for i, f in enumerate(("list", "stats")):
+            dx = cx - 6 + i * 12
+            p.setBrush(WHITE if f == face else GREY)
+            p.drawEllipse(QPointF(dx, cy), 3, 3)
+            self.bub_dots[f] = QRectF(dx - 6, cy - 11, 12, 22)
+
+    def draw_stats(self, p, x, y):
+        """Token stats card. Odometer, heatmap since day one, four tiles (Marcus Dec 5)."""
+        from datetime import date, timedelta
+        from .tokens import money, short
+        tk, W, P = self.state.d.tokens, STATS_W, 22
+        # header
+        self.bolt(p, QRectF(x + P, y + 15, 9, 13), GREEN)
+        self.caption(p, QRectF(x + P + 15, y + 13, 200, 18), "Tokens all time")
+        # odometer
+        n = int(self.odo if self.odo is not None else tk.get("all", 0))
+        rolling = n < tk.get("all", 0)
+        p.setPen(GREEN if rolling else WHITE)
+        p.setFont(font(27, QFont.Bold, MONO))
+        p.drawText(QRectF(x + P - 1, y + 32, W - P * 2, 34), Qt.AlignVCenter, f"{n:,}")
+        # heatmap, one column per week, Monday on top, newest week on the right
+        daily = tk.get("daily", {})
+        today = date.today()
+        # starts on his first week, coming weeks stay dark. Past months stay in view
+        # (into the new year too), it only rolls once today is HEAT_AHEAD weeks
+        # from the right edge, then the oldest week drops off (Marcus Dec 5)
+        week0 = today - timedelta(days=today.weekday())
+        try:
+            first = date.fromisoformat(tk.get("since"))
+            first -= timedelta(days=first.weekday())
+        except Exception:
+            first = week0
+        cols = HEAT_COLS
+        start = max(first, week0 - timedelta(weeks=cols - 1 - HEAT_AHEAD))
+        jan1, dec31 = start, start + timedelta(weeks=cols) - timedelta(days=1)
+        vals = sorted(v for v in daily.values() if v)
+        cuts = [vals[int(len(vals) * q)] for q in (0.25, 0.5, 0.75)] if vals else [1, 1, 1]
+        cw = HEAT_CELL
+        step = cstep = HEAT_CELL + HEAT_GAP
+        gw = 14 + cols * step - HEAT_GAP                         # day letters plus the grid
+        hx, hy = x + (W - gw) / 2 + 14, y + 90                  # centred in the card
+        p.setFont(font(9, family=MONO))
+        p.setPen(GREY)
+        for i, lab in ((0, "M"), (2, "W"), (4, "F")):
+            p.drawText(QRectF(hx - 16, hy + i * step - 2, 12, HEAT_CELL + 4), Qt.AlignCenter, lab)
+        mouse = QPointF(self.mapFromGlobal(QCursor.pos()))
+        hovered, last_month = None, None
+        for c in range(cols):
+            d0 = start + timedelta(weeks=c)
+            end = d0 + timedelta(days=6)             # label the week a month starts in
+            lab = end if end.month != d0.month else d0
+            if lab.month != last_month and lab <= dec31:
+                p.setPen(MUTED)
+                p.drawText(QRectF(hx + c * cstep, hy - 15, 60, 12), Qt.AlignLeft | Qt.AlignVCenter,
+                           f"{lab:%b %Y}" if lab.month == 1 else f"{lab:%b}")
+            last_month = lab.month
+            for r in range(7):
+                d = d0 + timedelta(days=r)
+                if d > dec31 or d < jan1:
+                    continue
+                v = daily.get(d.isoformat(), 0) if d <= today else 0
+                cell = QRectF(hx + c * cstep, hy + r * step, cw, HEAT_CELL)
+                if v <= 0:
+                    col = QColor(255, 255, 255, 16)
+                else:
+                    lvl = sum(v > k for k in cuts)
+                    col = QColor(GREEN)
+                    col.setAlphaF((0.3, 0.5, 0.75, 1.0)[lvl])
+                p.setPen(Qt.NoPen)
+                p.setBrush(col)
+                p.drawRoundedRect(cell, 3, 3)
+                if d == today:
+                    p.setPen(QPen(WHITE, 1.2))
+                    p.setBrush(Qt.NoBrush)
+                    p.drawRoundedRect(cell.adjusted(-1, -1, 1, 1), 3.5, 3.5)
+                if cell.adjusted(-1, -1, 2, 2).contains(mouse):
+                    hovered = (d, v)
+        # caption, the hovered day or the best day
+        cap_y = hy + 7 * step + 2
+        p.setFont(font(10, family=MONO))
+        if hovered:
+            d, v = hovered
+            p.setPen(WHITE)
+            p.drawText(QRectF(x + P, cap_y, W - P * 2, 16), Qt.AlignVCenter,
+                       f"{d:%a %b} {d.day}   {short(v)} tokens")
+        elif daily:
+            bd = max(daily, key=daily.get)
+            bdd = date.fromisoformat(bd)
+            p.setPen(MUTED)
+            p.drawText(QRectF(x + P, cap_y, W - P * 2, 16), Qt.AlignVCenter,
+                       f"Best day {bdd:%a %b} {bdd.day}, {short(daily[bd])}")
+        # tiles
+        prev = tk.get("last_week_so_far", 0)
+        trend = (tk.get("week", 0) - prev) / prev * 100 if prev else None
+        tiles = (("sun", "Today", short(tk.get("today", 0)), None),
+                 ("week", "This week", short(tk.get("week", 0)), trend),
+                 ("cal", "This month", short(tk.get("month", 0)), None),
+                 ("coin", "API value", money(tk.get("cost", 0)), None))
+        ty, gap = cap_y + 24, 8
+        tw = (W - P * 2 - gap * 3) / 4
+        for i, (ic, label, val, tr) in enumerate(tiles):
+            r = QRectF(x + P + i * (tw + gap), ty, tw, 48)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, 14))
+            p.drawRoundedRect(r, 12, 12)
+            self.stat_icon(p, QRectF(r.x() + 9, r.y() + 9, 11, 11), ic)
+            p.setPen(MUTED)
+            p.setFont(font(9, family=MONO))
+            p.drawText(QRectF(r.x() + 24, r.y() + 6, tw - 26, 16), Qt.AlignVCenter, label)
+            p.setPen(WHITE)
+            p.setFont(font(15, QFont.Bold))
+            p.drawText(QRectF(r.x() + 9, r.y() + 22, tw - 12, 22), Qt.AlignVCenter, val)
+            if tr is not None:
+                vw = QFontMetricsF(p.font()).horizontalAdvance(val)
+                p.setPen(GREEN if tr >= 0 else RED)
+                p.setFont(font(9, QFont.Bold, MONO))
+                p.drawText(QRectF(r.x() + 13 + vw, r.y() + 24, tw - vw - 14, 20), Qt.AlignVCenter,
+                           f"{'▲' if tr >= 0 else '▼'}{abs(tr):.0f}%")
+
+    def bolt(self, p, r, col):
+        x, y, w, h = r.x(), r.y(), r.width(), r.height()
+        path = QPainterPath()
+        for i, (a, b) in enumerate(((0.62, 0), (0.05, 0.58), (0.45, 0.58), (0.3, 1),
+                                    (0.95, 0.38), (0.55, 0.38), (0.75, 0))):
+            pt = QPointF(x + a * w, y + b * h)
+            path.moveTo(pt) if i == 0 else path.lineTo(pt)
+        path.closeSubpath()
+        p.setPen(Qt.NoPen)
+        p.setBrush(col)
+        p.drawPath(path)
+
+    def stat_icon(self, p, r, kind):
+        c = r.center()
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(GREEN, 1.4, Qt.SolidLine, Qt.RoundCap))
+        if kind == "sun":
+            p.drawEllipse(c, 2.6, 2.6)
+            for k in range(8):
+                import math
+                a = k * math.pi / 4
+                p.drawLine(QPointF(c.x() + 4.3 * math.cos(a), c.y() + 4.3 * math.sin(a)),
+                           QPointF(c.x() + 5.8 * math.cos(a), c.y() + 5.8 * math.sin(a)))
+        elif kind == "week":
+            pts = [QPointF(r.left(), r.bottom() - 1), QPointF(r.x() + 4, r.y() + 5),
+                   QPointF(r.x() + 7, r.y() + 7.5), QPointF(r.right(), r.top() + 1)]
+            for a, b in zip(pts, pts[1:]):
+                p.drawLine(a, b)
+        elif kind == "cal":
+            p.drawRoundedRect(r.adjusted(0, 1, 0, 0), 2, 2)
+            p.drawLine(QPointF(r.left(), r.y() + 4.5), QPointF(r.right(), r.y() + 4.5))
+            p.drawLine(QPointF(r.x() + 3, r.y()), QPointF(r.x() + 3, r.y() + 2))
+            p.drawLine(QPointF(r.right() - 3, r.y()), QPointF(r.right() - 3, r.y() + 2))
+        elif kind == "coin":
+            p.drawEllipse(c, 5.5, 5.5)
+            p.setPen(GREEN)
+            p.setFont(font(8, QFont.Bold))
+            p.drawText(r.adjusted(-2, -2, 2, 2), Qt.AlignCenter, "$")
+
+    def draw_start_row(self, p, x, y, W, P):
+        """One tap starts a chat on an area, /start already typed (Marcus Dec 5)."""
+        m = QPointF(self.mapFromGlobal(QCursor.pos()))
+        n = len(AREA_ORDER)
+        step = (W - P * 2) / n
+        hovered = None
+        for i, a in enumerate(AREA_ORDER):
+            c = QPointF(x + P + step * i + step / 2, y + 13)
+            rect = QRectF(c.x() - 12, c.y() - 12, 24, 24)
+            self.buttons[f"start:{a}"] = rect
+            hov = rect.adjusted(-2, -2, 2, 2).contains(m)
+            if hov:
+                hovered = a
+            col = QColor(AREA_COLOR.get(a, "#8E8E93"))
+            col.setAlphaF(1.0 if hov else 0.22)
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            p.drawEllipse(c, 12, 12)
+            p.setPen(BLACK if hov else QColor(AREA_COLOR.get(a, "#FFFFFF")))
+            p.setFont(font(9, QFont.Bold))
+            p.drawText(rect, Qt.AlignCenter, START_LETTERS.get(a, a[:1].upper()))
+        p.setPen(GREEN if hovered else GREY)
+        p.setFont(font(11))
+        p.drawText(QRectF(x + P + 90, y - 18, W - P * 2 - 90, 14), Qt.AlignVCenter | Qt.AlignRight,
+                   f"Start {AREA_NAME.get(hovered, '')}" if hovered else "")
+
+    def today_h(self):
+        files = len((self.state.d.today or {}).get("files", [])[:3])
+        rows = -(-len((self.state.d.today or {}).get("countdowns", [])) // 3) or 1
+        return OPEN_PAD + 28 + rows * CD_ROW + 6 + 36 + 36 + (22 + files * 24 if files else 0) + FOOT + 12
+
+    def draw_today(self, p, r):
+        """Today card. Countdown, journal, night jobs, speak to the Brain, recent
+        files (Marcus Dec 5)."""
+        from datetime import date
+        self.buttons, self.slider = {}, None
+        t = self.state.d.today or {}
+        x, y, W, P = r.x(), r.y(), OPEN_W, OPEN_PAD
+        m = QPointF(self.mapFromGlobal(QCursor.pos()))
+        p.setPen(WHITE)
+        p.setFont(font(14, QFont.Bold))
+        p.drawText(QRectF(x + P, y + P - 4, 120, 22), Qt.AlignVCenter, "Today")
+        td = date.today()
+        p.setPen(MUTED)
+        p.setFont(font(12))
+        p.drawText(QRectF(x + W - P - 120, y + P - 4, 120, 22), Qt.AlignVCenter | Qt.AlignRight,
+                   f"{td:%a %b} {td.day}")
+        cy = y + P + 28
+        # countdowns, every big moment ahead, 3 across like Apple widgets (Marcus Dec 5)
+        cds = t.get("countdowns") or []
+        colw = (W - P * 2) / 3
+        for i, (label, days) in enumerate(cds):
+            cx, ry = x + P + (i % 3) * colw, cy + (i // 3) * CD_ROW
+            p.setPen(WHITE)
+            p.setFont(font(22, QFont.Bold))
+            num = str(days)
+            nw = QFontMetricsF(p.font()).horizontalAdvance(num)
+            p.drawText(QRectF(cx, ry, nw + 4, 28), Qt.AlignVCenter, num)
+            p.setPen(MUTED)
+            p.setFont(font(11))
+            p.drawText(QRectF(cx + nw + 5, ry + 4, colw - nw - 5, 22), Qt.AlignVCenter,
+                       "today" if days == 0 else ("day" if days == 1 else "days"))
+            p.setPen(GREEN)
+            p.setFont(font(10, QFont.Bold))
+            self.text(p, QRectF(cx, ry + 26, colw - 6, 14), label)
+        cy += (-(-len(cds) // 3) or 1) * CD_ROW + 6
+        # journal, two pills
+        j = t.get("journal") or {}
+        pw = (W - P * 2 - 8) / 2
+        for i, k in enumerate(("am", "pm")):
+            rr = QRectF(x + P + i * (pw + 8), cy, pw, 28)
+            done = bool(j.get(k))
+            if not done:
+                self.buttons[f"journal:{k}"] = rr
+            hov = rr.contains(m) and not done
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, 34 if hov else 16))
+            p.drawRoundedRect(rr, 14, 14)
+            c = QPointF(rr.x() + 16, rr.center().y())
+            if done:
+                p.setPen(QPen(GREEN, 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                p.drawLine(QPointF(c.x() - 4, c.y()), QPointF(c.x() - 1, c.y() + 3))
+                p.drawLine(QPointF(c.x() - 1, c.y() + 3), QPointF(c.x() + 4, c.y() - 3))
+            else:
+                p.setBrush(YELLOW)
+                p.drawEllipse(c, 3.5, 3.5)
+            p.setPen(MUTED if done else WHITE)
+            p.setFont(font(12, QFont.Bold))
+            p.drawText(rr.adjusted(28, 0, 0, 0), Qt.AlignVCenter, f"{k.upper()} journal")
+        cy += 36
+        # night jobs switch
+        on = t.get("night_on")
+        p.setPen(WHITE)
+        p.setFont(font(12, QFont.Bold))
+        p.drawText(QRectF(x + P, cy, 160, 28), Qt.AlignVCenter, "Night jobs tonight")
+        # (switch below, row is 28 tall like the pills)
+        sw = QRectF(x + W - P - 40, cy + 4, 40, 22)
+        self.buttons["night"] = sw.adjusted(-6, -4, 4, 4)
+        p.setPen(Qt.NoPen)
+        p.setBrush(GREEN if on else (LINE if on is not None else QColor(44, 44, 46, 120)))
+        p.drawRoundedRect(sw, 11, 11)
+        p.setBrush(WHITE)
+        p.drawEllipse(QPointF(sw.right() - 11 if on else sw.x() + 11, sw.center().y()), 9, 9)
+        cy += 36
+        # recent work files
+        files = (t.get("files") or [])[:3]
+        if files:
+            self.caption(p, QRectF(x + P, cy + 2, 120, 16), "Recent")
+            cy += 22
+            for i, (name, _) in enumerate(files):
+                rr = QRectF(x + P - 6, cy, W - P * 2 + 12, 24)
+                self.buttons[f"file:{i}"] = rr
+                hov = rr.contains(m)
+                if hov:
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor(255, 255, 255, 22))
+                    p.drawRoundedRect(rr, 7, 7)
+                ext = name.rsplit(".", 1)[-1].lower()
+                col = {"pptx": "#FF9F0A", "docx": "#0A84FF", "xlsx": "#30D158", "pdf": "#FF453A",
+                       "md": "#BF5AF2", "html": "#64D2FF"}.get(ext, "#8E8E93")
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(col))
+                p.drawRoundedRect(QRectF(x + P, cy + 7, 8, 10), 2, 2)
+                p.setPen(WHITE if hov else MUTED)
+                p.setFont(font(12))
+                self.text(p, QRectF(x + P + 16, cy, W - P * 2 - 16, 24), name.rsplit(".", 1)[0])
+                cy += 24
+
+    def caption(self, p, r, text, align=Qt.AlignLeft):
+        """Small grey capitals, Apple section header style (audit Dec 5)."""
+        f = font(10, QFont.Bold)
+        f.setLetterSpacing(QFont.AbsoluteSpacing, 0.8)
+        p.setFont(f)
+        p.setPen(SECONDARY)
+        p.drawText(r, Qt.AlignVCenter | align, text.upper())
+
+    def mic(self, p, r, col):
+        p.setPen(QPen(col, 1.6, Qt.SolidLine, Qt.RoundCap))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(QRectF(r.x() + 2, r.y(), r.width() - 4, r.height() * 0.62), 3.5, 3.5)
+        p.drawArc(QRectF(r.x(), r.y() + r.height() * 0.25, r.width(), r.height() * 0.55), 180 * 16, 180 * 16)
+        p.drawLine(QPointF(r.center().x(), r.bottom() - 2), QPointF(r.center().x(), r.bottom()))
+
+    def draw_ask(self, p, x, y):
+        """Claude needs your OK. Allow, Deny, or send it back to VS Code."""
+        asks = self.state.d.asks
+        if not asks:
+            return
+        a = asks[0]
+        P, W = 18, ASK_W
+        p.setPen(Qt.NoPen)
+        p.setBrush(RED)
+        p.drawEllipse(QRectF(x + P, y + P + 5, 8, 8))
+        p.setPen(WHITE)
+        p.setFont(font(13, QFont.Bold))
+        more = f"  +{len(asks) - 1}" if len(asks) > 1 else ""
+        self.text(p, QRectF(x + P + 16, y + P - 2, W - P * 2 - 16, 22),
+                  f"{a.get('area', 'Claude')} needs your OK{more}")
+        p.setPen(MUTED)
+        p.setFont(font(11, family=MONO))
+        self.text(p, QRectF(x + P, y + P + 24, W - P * 2, 18), a.get("detail", ""))
+        p.setPen(GREY)
+        self.text(p, QRectF(x + P, y + P + 42, W - P * 2, 16), a.get("task", ""))
+        by = y + ASK_H - P - 28
+        bw = 128
+        self.ask_buttons = {"allow": QRectF(x + P, by, bw, 28),
+                            "deny": QRectF(x + P + bw + 8, by, bw, 28),
+                            "vscode": QRectF(x + W - P - 70, by, 70, 28)}
+        for name, label, keys, bg, fg in (("allow", "Allow", "Ctrl+Alt+Y", WHITE, BLACK),
+                                         ("deny", "Deny", "Ctrl+Alt+N", LINE, WHITE)):
+            r = self.ask_buttons[name]
+            p.setPen(Qt.NoPen)
+            p.setBrush(bg)
+            p.drawRoundedRect(r, 14, 14)
+            p.setPen(fg)
+            p.setFont(font(12, QFont.Bold))
+            lw = QFontMetricsF(p.font()).horizontalAdvance(label)
+            p.setFont(font(10, family=MONO))
+            kw = QFontMetricsF(p.font()).horizontalAdvance(keys)
+            sx = r.x() + (r.width() - lw - 8 - kw) / 2
+            p.setFont(font(12, QFont.Bold))
+            p.drawText(QRectF(sx, r.y(), lw + 2, 28), Qt.AlignVCenter | Qt.AlignLeft, label)
+            c = QColor(fg)
+            c.setAlphaF(0.55)
+            p.setPen(c)
+            p.setFont(font(10, family=MONO))
+            p.drawText(QRectF(sx + lw + 8, r.y(), kw + 2, 28), Qt.AlignVCenter | Qt.AlignLeft, keys)
+        p.setPen(MUTED)
+        p.setFont(font(11, family=MONO))
+        p.drawText(self.ask_buttons["vscode"], Qt.AlignVCenter | Qt.AlignRight, "VS Code ›")
+
+    # -- small drawing helpers
+    # -- Brain capture card (Alt+Space, design 2 Card, Marcus Dec 5) ------------
+    def cap_chips(self):
+        """Chips under the typed line: area, date, then the file it lands in."""
+        c = self.cap
+        chips = [ch.text for ch in c.chips()[1:]]
+        if c.where():
+            chips.append(c.where().split(",")[0])
+        return chips
+
+    def cap_h(self):
+        c, P = self.cap, OPEN_PAD
+        h = P + 26
+        if self.cap_chips():
+            h += 10 + 22
+        if c.preview():
+            h += 10 + 16
+        rows = c.rows()
+        if rows:
+            h += 14 + len(rows) * CAP_ROW
+        return h + 12 + 16 + P - 2
+
+    def draw_cap(self, p, r):
+        from .capture.controller import KIND
+        c = self.cap
+        x, y, W, P = r.x(), r.y(), r.width(), OPEN_PAD
+        self.cap_buttons = {}
+        tx, ty = x + P, y + P
+        right = x + W - P
+
+        # line 1, kind badge then the words with a blinking caret
+        text, cur = c.text, c.cursor
+        first = text.split(" ", 1)[0]
+        if c.plan.kind != "search" and text.startswith(first + " "):
+            cut = len(first) + 1
+            text, cur = text[cut:], max(0, cur - cut)
+            label, col = KIND[c.plan.kind]
+            p.setFont(font(12, QFont.Bold))
+            bw = QFontMetricsF(p.font()).horizontalAdvance(label) + 20
+            badge = QRectF(tx, ty + 2, bw, 22)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(col))
+            p.drawRoundedRect(badge, 11, 11)
+            p.setPen(WHITE)
+            p.drawText(badge, Qt.AlignCenter, label)
+            tx += bw + 10
+        elif text.strip():
+            self.search_glyph(p, QRectF(tx, ty + 5, 16, 16))
+            tx += 26
+        p.setFont(font(17, QFont.Bold))
+        fm = QFontMetricsF(p.font())
+        avail = right - tx - 4
+        if not c.text:
+            p.setPen(GREY)
+            p.drawText(QRectF(tx + 6, ty, avail, 26), Qt.AlignVCenter | Qt.AlignLeft, "Capture or search the Brain")
+            caret_x = tx - 1
+        else:
+            start = 0
+            while start < cur and fm.horizontalAdvance(text[start:]) > avail:
+                start += 1
+            shown = text[start:]
+            p.setPen(WHITE)
+            p.drawText(QRectF(tx, ty, avail + 40, 26), Qt.AlignVCenter | Qt.AlignLeft,
+                       fm.elidedText(shown, Qt.ElideRight, avail))
+            caret_x = tx + fm.horizontalAdvance(text[start:cur])
+        if (time.monotonic() - self.t0) % 1.0 < 0.6:
+            p.fillRect(QRectF(caret_x + 1, ty + 4, 2, 19), BLUE)
+        cy = ty + 26
+
+        # line 2, chips
+        chips = self.cap_chips()
+        if chips:
+            cy += 10
+            cx = x + P
+            p.setFont(font(12))
+            fm = QFontMetricsF(p.font())
+            for t in chips:
+                area = t.rstrip("?")
+                dot = AREA_COLOR.get(area)
+                w = fm.horizontalAdvance(t) + 20 + (12 if dot else 0)
+                if cx + w > right:
+                    break
+                cr = QRectF(cx, cy, w, 22)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor("#1C1C1E"))
+                p.drawRoundedRect(cr, 11, 11)
+                tx2 = cx + 10
+                if dot:
+                    p.setBrush(QColor(dot))
+                    p.drawEllipse(QPointF(tx2 + 3, cy + 11), 3.5, 3.5)
+                    tx2 += 12
+                p.setPen(MUTED if not t.endswith("?") else SECONDARY)
+                p.drawText(QRectF(tx2, cy, w, 22), Qt.AlignVCenter | Qt.AlignLeft, t)
+                cx += w + 8
+            cy += 22
+
+        # line 3, the exact line it will write
+        pv = c.preview()
+        if pv:
+            cy += 10
+            p.setFont(font(12))
+            p.setPen(SECONDARY)
+            self.text(p, QRectF(x + P, cy, W - P * 2, 16), pv)
+            cy += 16
+
+        # rows, a duplicate or search results, click or Enter opens in VS Code
+        rows = c.rows()
+        if rows:
+            cy += 7
+            p.fillRect(QRectF(x + P, cy, W - P * 2, 1), LINE)
+            cy += 7
+            for i, m in enumerate(rows):
+                rr = QRectF(x + P - 8, cy, W - P * 2 + 16, CAP_ROW)
+                self.cap_buttons[i] = rr
+                if i == c.sel:
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor("#1C1C1E"))
+                    p.drawPath(squircle(rr, 10))
+                p.setPen(Qt.NoPen)
+                p.setBrush(YELLOW if c.dupe and c.plan.kind != "search" else BLUE)
+                p.drawEllipse(QPointF(rr.x() + 14, rr.center().y()), 4, 4)
+                p.setFont(font(11))
+                p.setPen(SECONDARY)
+                p.drawText(QRectF(rr.right() - 128, cy, 116, CAP_ROW), Qt.AlignVCenter | Qt.AlignRight,
+                           QFontMetricsF(p.font()).elidedText(self.cap_source(m.path), Qt.ElideRight, 116))
+                p.setFont(font(13))
+                p.setPen(WHITE)
+                body = m.text.lstrip("-# ").replace("[ ] ", "").replace("[x] ", "").replace("**", "")
+                self.text(p, QRectF(rr.x() + 26, cy, rr.width() - 26 - 138, CAP_ROW), body)
+                cy += CAP_ROW
+
+        # hint line, on an empty card the four words in their own colours
+        cy += 12
+        p.setFont(font(12))
+        if not c.text.strip() and not c.error:
+            hx = x + P
+            fm = QFontMetricsF(p.font())
+            for word, kind in (("task", "task"), ("remind", "reminder"), ("log", "log"), ("idea", "idea")):
+                p.setPen(QColor(KIND[kind][1]))
+                p.drawText(QRectF(hx, cy, 80, 16), Qt.AlignVCenter | Qt.AlignLeft, word)
+                hx += fm.horizontalAdvance(word) + 12
+            p.setPen(SECONDARY)
+            p.drawText(QRectF(hx, cy, right - hx, 16), Qt.AlignVCenter | Qt.AlignLeft, "or type to search")
+            return
+        p.setPen(RED if c.error else SECONDARY)
+        self.text(p, QRectF(x + P, cy, W - P * 2, 16), c.hint())
+
+    def draw_inbox(self, p, r, it, live=True):
+        """Inbox swipe card. One email, keys along the bottom. The header stays
+        still while the email under it slides (only the live face draws it)."""
+        from .inbox import when_text
+        ib = self.inbox
+        x, y, W, P = r.x(), r.y(), CAP_W, OPEN_PAD
+        x = r.center().x() - W / 2
+        right = x + W - P
+        if live:
+            e = 1 - (1 - self.pill.fade) ** 3
+            p.save()
+            p.translate(-36 * self.pill.slide * (1 - e), 0)     # cancel the slide for the header
+            self.caption(p, QRectF(x + P, y + P - 2, 120, 16), "Inbox")
+            p.setFont(font(12))
+            p.setPen(SECONDARY)
+            info = "Loading" if ib.loading else f"{ib.left()} left" + (f" · {ib.done_count} cleared" if ib.done_count else "")
+            toast = self.keys.toast if self.keys else ("", 0.0)
+            if toast[0] and time.monotonic() - toast[1] < 2.0:      # Archived, Task added, in the header
+                p.setFont(font(12, QFont.Bold))
+                p.setPen(GREEN)
+                info = toast[0]
+            p.drawText(QRectF(right - 300, y + P - 2, 300, 16), Qt.AlignVCenter | Qt.AlignRight, info)
+            total = max(1, len(ib.items))               # thin progress line for this round
+            p.fillRect(QRectF(x + P, y + P + 20, W - P * 2, 2), LINE)
+            p.fillRect(QRectF(x + P, y + P + 20, (W - P * 2) * min(1.0, ib.i / total), 2), GREEN)
+            p.restore()
+
+        if not it:
+            cy = r.y() + 44
+            p.setFont(font(20, QFont.Bold))
+            p.setPen(WHITE)
+            msg = "Loading your inbox" if ib.loading else (ib.status or "Inbox zero")
+            done = not ib.loading and msg == "Inbox zero"
+            fm = QFontMetricsF(p.font())
+            tw = fm.horizontalAdvance(msg)
+            sx = r.center().x() - (tw + (30 if done else 0)) / 2
+            if done:
+                pen = QPen(GREEN, 3)
+                pen.setCapStyle(Qt.RoundCap)
+                pen.setJoinStyle(Qt.RoundJoin)
+                p.setPen(pen)
+                path = QPainterPath()
+                path.moveTo(sx + 2, cy + 22)
+                path.lineTo(sx + 8, cy + 28)
+                path.lineTo(sx + 20, cy + 14)
+                p.drawPath(path)
+                sx += 30
+                p.setPen(WHITE)
+            p.drawText(QRectF(sx, cy + 6, tw + 4, 30), Qt.AlignVCenter | Qt.AlignLeft, msg)
+            p.setFont(font(12))
+            p.setPen(SECONDARY)
+            sub = (f"{ib.done_count} cleared this round · Z undoes the last one" if ib.done_count
+                   else "R reloads · Backspace goes back to capture")
+            p.drawText(QRectF(x, cy + 48, W, 18), Qt.AlignCenter, sub)
+            return
+
+        cy = y + P + 34
+        if it.get("unread"):
+            p.setPen(Qt.NoPen)
+            p.setBrush(BLUE)
+            p.drawEllipse(QPointF(x + P + 4, cy + 11), 4, 4)
+        sx = x + P + (16 if it.get("unread") else 0)
+        p.setFont(font(15, QFont.Bold))
+        p.setPen(WHITE)
+        self.text(p, QRectF(sx, cy, right - sx - 70, 22), it["who"])
+        p.setFont(font(12))
+        p.setPen(SECONDARY)
+        p.drawText(QRectF(right - 70, cy, 70, 22), Qt.AlignVCenter | Qt.AlignRight, when_text(it.get("when")))
+        cy += 28
+        p.setFont(font(14, QFont.Bold))
+        p.setPen(WHITE)
+        fm = QFontMetricsF(p.font())
+        sub = fm.elidedText(it["subject"], Qt.ElideRight, (W - P * 2) * 2 - 30)
+        sr = QRectF(x + P, cy, W - P * 2, 40)
+        p.drawText(sr, Qt.TextWordWrap | Qt.AlignTop | Qt.AlignLeft, sub)
+        cy += min(40, fm.boundingRect(sr, Qt.TextWordWrap, sub).height()) + 8
+        p.setFont(font(12))
+        p.setPen(MUTED)
+        snip = QFontMetricsF(p.font()).elidedText(it.get("snippet") or "No preview", Qt.ElideRight, (W - P * 2) * 3 - 40)
+        p.drawText(QRectF(x + P, cy, W - P * 2, 52), Qt.TextWordWrap | Qt.AlignTop | Qt.AlignLeft, snip)
+        cy = r.y() + INBOX_H - P - 28
+        p.fillRect(QRectF(x + P, cy, W - P * 2, 1), LINE)
+        cy += 12
+        # buttons, click them or press the key shown (Marcus Dec 6, they were hints only)
+        if live:
+            self.inbox_btns = {}
+        m = QPointF(self.mapFromGlobal(QCursor.pos()))
+        hx = x + P
+        for key, word, press in (("←", "Archive", (Qt.Key_Left, "")), ("→", "Later", (Qt.Key_Right, "")),
+                                 ("T", "Task", (0, "t")), ("↵", "Open", (Qt.Key_Return, "")),
+                                 ("Z", "Undo", (0, "z"))):
+            p.setFont(font(12, QFont.Bold))
+            kw = QFontMetricsF(p.font()).horizontalAdvance(key)
+            p.setFont(font(12))
+            ww = QFontMetricsF(p.font()).horizontalAdvance(word)
+            br = QRectF(hx, cy - 6, kw + 5 + ww + 12, 28)
+            hov = live and br.contains(m)
+            if live:
+                self.inbox_btns[press] = br
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, 40 if hov else 16))
+            p.drawRoundedRect(br, 9, 9)
+            p.setFont(font(12, QFont.Bold))
+            p.setPen(WHITE)
+            p.drawText(QRectF(hx + 6, cy, kw + 2, 16), Qt.AlignVCenter | Qt.AlignLeft, key)
+            p.setFont(font(12))
+            p.setPen(WHITE if hov else MUTED)
+            p.drawText(QRectF(hx + 6 + kw + 5, cy, ww + 2, 16), Qt.AlignVCenter | Qt.AlignLeft, word)
+            hx += br.width() + 6
+
+    def draw_week(self, p, r):
+        """Where did my week go. Total, change on last week, a stacked bar per
+        day in area colours, and the top areas (Dec 5)."""
+        from datetime import date
+        from .week import hours
+        self.buttons, self.slider = {}, None
+        wk = getattr(self.state.d, "week", None) or {}
+        x, y, W, P = r.x(), r.y(), OPEN_W, OPEN_PAD
+        colours = dict(AREA_COLOR, comms="#8E8E93", other="#48484A", **{"break": "#5E5CE6"})
+        names = dict(AREA_NAME, comms="Email", other="Other", **{"break": "Breaks"})
+        p.setPen(WHITE)
+        p.setFont(font(14, QFont.Bold))
+        p.drawText(QRectF(x + P, y + P - 4, 140, 22), Qt.AlignVCenter, "This week")
+        now = wk.get("now")
+        if now:                                   # what the clock is on right now
+            p.setFont(font(11))
+            label = names.get(now, now)
+            lw = QFontMetricsF(p.font()).horizontalAdvance(label)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(colours.get(now, "#48484A")))
+            p.drawEllipse(QPointF(x + W - P - lw - 9, y + P + 7), 3.5, 3.5)
+            p.setPen(MUTED)
+            p.drawText(QRectF(x + W - P - lw - 2, y + P - 4, lw + 2, 22), Qt.AlignVCenter | Qt.AlignRight, label)
+        total = wk.get("total") or {}
+        work = sum(v for k, v in total.items() if k not in ("break", "other"))
+        cy = y + P + 24
+        p.setPen(WHITE)
+        p.setFont(font(28, QFont.Bold))
+        big = hours(sum(total.values())) if total else "0m"
+        bw = QFontMetricsF(p.font()).horizontalAdvance(big)
+        p.drawText(QRectF(x + P, cy, bw + 4, 34), Qt.AlignVCenter | Qt.AlignLeft, big)
+        p.setFont(font(11))
+        p.setPen(MUTED)
+        p.drawText(QRectF(x + P + bw + 8, cy + 2, W - P * 2 - bw - 8, 16), Qt.AlignVCenter | Qt.AlignLeft,
+                   f"{hours(work)} on your areas")
+        last = wk.get("last_total") or 0
+        if last:
+            diff = sum(total.values()) - last
+            p.setPen(GREEN if diff >= 0 else SECONDARY)
+            p.drawText(QRectF(x + P + bw + 8, cy + 17, W - P * 2 - bw - 8, 16), Qt.AlignVCenter | Qt.AlignLeft,
+                       ("+" if diff >= 0 else "-") + hours(abs(diff)) + " on last week")
+        cy += 44
+
+        # one stacked bar per day, Monday first
+        days = wk.get("days") or []
+        top = max([sum(d["areas"].values()) for d in days] + [3600])
+        colw = (W - P * 2) / 7
+        bar_h = 64
+        order = [a for a, _ in sorted(total.items(), key=lambda kv: -kv[1])]
+        today = date.today().isoformat()
+        for i, d in enumerate(days[:7]):
+            bx = x + P + i * colw + colw * 0.2
+            bwid = colw * 0.6
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#1C1C1E"))
+            p.drawRoundedRect(QRectF(bx, cy, bwid, bar_h), 4, 4)
+            yb = cy + bar_h
+            clip = QPainterPath()
+            clip.addRoundedRect(QRectF(bx, cy, bwid, bar_h), 4, 4)
+            p.save()
+            p.setClipPath(clip, Qt.IntersectClip)
+            for a in order:
+                v = d["areas"].get(a, 0)
+                if v <= 0:
+                    continue
+                hgt = bar_h * v / top
+                p.fillRect(QRectF(bx, yb - hgt, bwid, hgt), QColor(colours.get(a, "#48484A")))
+                yb -= hgt
+            p.restore()
+            p.setFont(font(11, QFont.Bold if d["date"] == today else None))
+            p.setPen(WHITE if d["date"] == today else SECONDARY)
+            p.drawText(QRectF(x + P + i * colw, cy + bar_h + 4, colw, 14), Qt.AlignCenter, "MTWTFSS"[i])
+        cy += bar_h + 26
+
+        # top areas, two columns
+        shown = [a for a in order if total.get(a, 0) >= 60][:6]
+        if not shown:
+            p.setFont(font(12))
+            p.setPen(SECONDARY)
+            p.drawText(QRectF(x + P, cy, W - P * 2, 18), Qt.AlignVCenter | Qt.AlignLeft,
+                       "Counting starts now, away time skipped")
+            return
+        half = (W - P * 2) / 2
+        for i, a in enumerate(shown):
+            lx, ly = x + P + (i % 2) * half, cy + (i // 2) * 20
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(colours.get(a, "#48484A")))
+            p.drawEllipse(QPointF(lx + 4, ly + 9), 3.5, 3.5)
+            p.setFont(font(12))
+            p.setPen(WHITE)
+            nm = names.get(a, a)
+            p.drawText(QRectF(lx + 13, ly, half - 50, 18), Qt.AlignVCenter | Qt.AlignLeft,
+                       QFontMetricsF(p.font()).elidedText(nm, Qt.ElideRight, half - 52))
+            p.setPen(MUTED)
+            p.drawText(QRectF(lx + half - 46, ly, 40, 18), Qt.AlignVCenter | Qt.AlignRight, hours(total[a]))
+
+    @staticmethod
+    def cap_source(path):
+        """Short name for where a line lives. Dated notes read as "Meeting, Dec 3"."""
+        import re
+        from datetime import date
+        m = re.match(r"(\d{4})-(\d{2})-(\d{2})", path.stem)
+        if not m:
+            return path.stem
+        d = date(int(m[1]), int(m[2]), int(m[3]))
+        kind = {"Meetings": "Meeting", "Daily": "Daily", "Transcripts": "Chat",
+                "Weekly": "Week"}.get(path.parent.name, path.parent.name)
+        return f"{kind}, {d:%b} {d.day}"
+
+    def draw_capdone(self, p, r):
+        """Filed. The card shrinks to a pill with a green tick, then hides."""
+        c = self.cap
+        msg = c.flash if c else "Filed"
+        p.setFont(font(12, QFont.Bold))
+        tw = QFontMetricsF(p.font()).horizontalAdvance(msg)
+        x0 = r.center().x() - (tw + 22) / 2
+        pen = QPen(GREEN, 2.4)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.setPen(pen)
+        cy = r.center().y()
+        path = QPainterPath()
+        path.moveTo(x0 + 1, cy)
+        path.lineTo(x0 + 5, cy + 4)
+        path.lineTo(x0 + 13, cy - 5)
+        p.drawPath(path)
+        p.setPen(WHITE)
+        p.drawText(QRectF(x0 + 22, r.y(), tw + 4, r.height()), Qt.AlignVCenter | Qt.AlignLeft, msg)
+
+    def search_glyph(self, p, r):
+        pen = QPen(SECONDARY, 2)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QRectF(r.x() + 1, r.y() + 1, r.width() * 0.62, r.height() * 0.62))
+        p.drawLine(QPointF(r.x() + r.width() * 0.58, r.y() + r.height() * 0.58),
+                   QPointF(r.right() - 1, r.bottom() - 1))
+
+    def text(self, p, r, s):
+        fm = QFontMetricsF(p.font())
+        p.drawText(r, Qt.AlignVCenter | Qt.AlignLeft, fm.elidedText(s or "", Qt.ElideRight, r.width()))
+
+    def art(self, p, r, rad):
+        img = self.state.d.track.art
+        path = squircle(r, rad)
+        p.save()
+        p.setClipPath(path, Qt.IntersectClip)
+        if img is not None and not img.isNull():
+            p.drawImage(r, img)
+        elif not self.state.d.track.title:
+            p.fillPath(path, QColor("#121212"))
+            self.spotify_logo(p, r.adjusted(r.width() * 0.16, r.height() * 0.16,
+                                            -r.width() * 0.16, -r.height() * 0.16))
+        else:
+            p.fillPath(path, QColor(self.state.d.track.art_color))
+        p.restore()
+
+    def padlock(self, p, r, closed):
+        """Small padlock. Body at the bottom, shackle on top, the shackle
+        lifts and swings open when not locked."""
+        p.save()
+        bw = r.width() * 0.87          # between the old and skinny base (Marcus Dec 4)
+        body = QRectF(r.center().x() - bw / 2, r.y() + r.height() * 0.45, bw, r.height() * 0.55)
+        p.setPen(Qt.NoPen)
+        p.setBrush(WHITE if closed else MUTED)
+        p.drawRoundedRect(body, 3, 3)
+        pen = QPen(WHITE if closed else MUTED, 2)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        sw = bw * 0.68
+        sx = r.center().x() - sw / 2
+        lift = 0 if closed else r.height() * 0.14
+        top = r.y() + 1 - lift
+        bot = body.y()
+        path = QPainterPath()
+        path.moveTo(sx, bot if closed else bot - r.height() * 0.12)
+        path.lineTo(sx, top + sw / 2)
+        path.arcTo(QRectF(sx, top, sw, sw), 180, -180)
+        path.lineTo(sx + sw, bot)
+        p.drawPath(path)
+        p.restore()
+
+    def spotify_logo(self, p, r):
+        """Green circle with the three curved bars."""
+        p.save()
+        p.setPen(Qt.NoPen)
+        p.setBrush(SPOTIFY)
+        p.drawEllipse(r)
+        w = r.width()
+        cx = r.center().x()
+        for k, (yy, half, th) in enumerate(((0.33, 0.30, 0.10), (0.52, 0.26, 0.085), (0.69, 0.21, 0.07))):
+            pen = QPen(QColor("#000000"), w * th)
+            pen.setCapStyle(Qt.RoundCap)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            path = QPainterPath()
+            y0 = r.y() + w * yy
+            path.moveTo(cx - w * half, y0)
+            path.quadTo(cx, y0 - w * 0.09, cx + w * half, y0 + w * 0.05)
+            p.drawPath(path)
+        p.restore()
+
+    def toggle(self, p, name, r, on, can, one=False, smart=False):
+        """Shuffle and repeat. Green with a dot under it when on, grey when Spotify
+        does not allow it."""
+        col = SPOTIFY if on else (MUTED if can else GREY)
+        s = r.width() / 24.0
+        ox, oy = r.x(), r.y()
+        pen = QPen(col, 2.0)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.save()
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        P = lambda a, b: QPointF(ox + a * s, oy + b * s)
+        path = QPainterPath()
+        if name == "shuffle":
+            path.moveTo(P(3, 7)); path.cubicTo(P(10, 7), P(12, 17), P(20, 17))
+            path.moveTo(P(3, 17)); path.cubicTo(P(10, 17), P(12, 7), P(20, 7))
+            for yy in (7, 17):
+                path.moveTo(P(17, yy - 3)); path.lineTo(P(20.5, yy)); path.lineTo(P(17, yy + 3))
+        else:
+            path.addRoundedRect(QRectF(ox + 3 * s, oy + 6 * s, 18 * s, 12 * s), 4 * s, 4 * s)
+            path.moveTo(P(13, 3)); path.lineTo(P(16, 6)); path.lineTo(P(13, 9))
+        p.drawPath(path)
+        if one:
+            p.setPen(Qt.NoPen)
+            p.setBrush(SPOTIFY)
+            p.drawEllipse(QPointF(ox + 21 * s, oy + 4 * s), 5 * s, 5 * s)
+            p.setPen(QColor("#000"))
+            p.setFont(font(max(7, int(8 * s)), QFont.Bold))
+            p.drawText(QRectF(ox + 16 * s, oy - 1 * s, 10 * s, 10 * s), Qt.AlignCenter, "1")
+        if smart:
+            # Smart Shuffle sparkle, a small four point star top right, like Spotify
+            cx, cy, R, k = ox + 22 * s, oy + 2 * s, 5 * s, 1.3 * s
+            star = QPainterPath()
+            star.moveTo(cx, cy - R)
+            star.quadTo(cx + k * 0.3, cy - k * 0.3, cx + R, cy)
+            star.quadTo(cx + k * 0.3, cy + k * 0.3, cx, cy + R)
+            star.quadTo(cx - k * 0.3, cy + k * 0.3, cx - R, cy)
+            star.quadTo(cx - k * 0.3, cy - k * 0.3, cx, cy - R)
+            p.setPen(QPen(QColor("#000"), 2.4))
+            p.setBrush(SPOTIFY)
+            p.drawPath(star)
+        if on:
+            p.setPen(Qt.NoPen)
+            p.setBrush(SPOTIFY)
+            p.drawEllipse(QPointF(r.center().x(), r.bottom() + 5), 1.8, 1.8)
+        p.restore()
+
+    def speaker(self, p, r):
+        s = r.width() / 24.0
+        ox, oy = r.x(), r.y()
+        path = QPainterPath()
+        path.moveTo(ox + 3 * s, oy + 9 * s)
+        path.lineTo(ox + 8 * s, oy + 9 * s)
+        path.lineTo(ox + 14 * s, oy + 4 * s)
+        path.lineTo(ox + 14 * s, oy + 20 * s)
+        path.lineTo(ox + 8 * s, oy + 15 * s)
+        path.lineTo(ox + 3 * s, oy + 15 * s)
+        path.closeSubpath()
+        p.fillPath(path, MUTED)
+        pen = QPen(MUTED, 1.8)
+        pen.setCapStyle(Qt.RoundCap)
+        p.save()
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawArc(QRectF(ox + 12 * s, oy + 7 * s, 8 * s, 10 * s), -60 * 16, 120 * 16)
+        p.restore()
+
+    def share_icon(self, p, r):
+        """Box with an arrow out the top, like iPhone share."""
+        s = r.width() / 24.0
+        ox, oy = r.x(), r.y()
+        pen = QPen(MUTED, 2.0)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.save()
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        path = QPainterPath()
+        path.moveTo(ox + 8 * s, oy + 10 * s)
+        path.lineTo(ox + 5 * s, oy + 10 * s)
+        path.lineTo(ox + 5 * s, oy + 21 * s)
+        path.lineTo(ox + 19 * s, oy + 21 * s)
+        path.lineTo(ox + 19 * s, oy + 10 * s)
+        path.lineTo(ox + 16 * s, oy + 10 * s)
+        path.moveTo(ox + 12 * s, oy + 15 * s)
+        path.lineTo(ox + 12 * s, oy + 2.5 * s)
+        path.moveTo(ox + 8.5 * s, oy + 6 * s)
+        path.lineTo(ox + 12 * s, oy + 2.5 * s)
+        path.lineTo(ox + 15.5 * s, oy + 6 * s)
+        p.drawPath(path)
+        p.restore()
+
+    def icon(self, p, name, r, playing):
+        s = r.width() / 24.0
+        ox, oy = r.x(), r.y()
+        path = QPainterPath()
+
+        def rect(a, b, c, d):
+            path.addRect(QRectF(ox + a * s, oy + b * s, c * s, d * s))
+
+        def tri(pts):
+            path.moveTo(ox + pts[0][0] * s, oy + pts[0][1] * s)
+            for px, py in pts[1:]:
+                path.lineTo(ox + px * s, oy + py * s)
+            path.closeSubpath()
+
+        if name == "prev":
+            rect(6, 5, 2, 14); tri([(20, 5), (20, 19), (9, 12)])
+        elif name == "next":
+            rect(16, 5, 2, 14); tri([(4, 5), (4, 19), (15, 12)])
+        elif playing:
+            rect(7, 5, 4, 14); rect(13, 5, 4, 14)
+        else:
+            tri([(7, 4), (7, 20), (20, 12)])
+        p.fillPath(path, WHITE)
+
+    def ticker(self, p, r, s):
+        """Captions slide left like a teleprompter, newest words on the right."""
+        p.save()
+        p.setClipRect(r, Qt.IntersectClip)
+        p.setFont(font(15))
+        p.setPen(WHITE)
+        fm = QFontMetricsF(p.font())
+        w = fm.horizontalAdvance(s)
+        x = r.right() - w if w > r.width() else r.x()
+        p.drawText(QRectF(x, r.y(), max(w, r.width()) + 4, r.height()), Qt.AlignVCenter | Qt.AlignLeft, s)
+        if w > r.width():
+            # fade only when words scroll off the left, so Listening and
+            # Finishing show in full (Marcus Dec 4)
+            g = QLinearGradient(r.x(), 0, r.x() + r.width() * 0.35, 0)
+            g.setColorAt(0, QColor(0, 0, 0, 255))
+            g.setColorAt(1, QColor(0, 0, 0, 0))
+            p.fillRect(QRectF(r.x(), r.y(), r.width() * 0.35, r.height()), g)
+        p.restore()
