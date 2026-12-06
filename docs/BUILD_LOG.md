@@ -4,6 +4,7 @@ Dynamic Island style notch for Windows. Design B, Split Activities (final Dec 3,
 
 ## Run it
 Double click `run.pyw`, or run `.venv\Scripts\pythonw.exe run.pyw`. Only one copy runs at a time.
+Since Dec 6, `run.pyw` is a watcher that runs the notch as `run.pyw --child` and restarts it 2 s after a crash (Windows code in the Spotify reader can crash the app where Python cannot catch it). Quit Notch exits for good. More than 5 crashes in 2 minutes stops it. Each start and restart is a line in `crash.log`. To restart by hand, end every `run.pyw` process (watcher first), then start `run.pyw` again.
 Right click the small black pill icon in the tray for Screen, Preview states, Start with Windows and Quit.
 
 ## Files
