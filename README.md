@@ -40,6 +40,8 @@ It shows what's playing, the weather, live status for my Claude Code terminals a
 
 **Sound picker.** One tap switches the output between the laptop and paired Bluetooth devices, with no Windows settings window.
 
+**Settings and light mode.** A gear on the song card flips it to a Control Center style settings card. Pick Dark, Light or Auto (follows Windows). The small pill can stay black in light mode so it still reads as a notch. Light mode also switches the token heatmap to GitHub's light greens. Tiles and rows cover auto hide, dictation, start with Windows, which screen, weather cities, countdowns and which cards show. Countdowns and cities are typed in the capture bar, like `countdown Flight home dec 16` or `city Vancouver`.
+
 **Where did my week go.** The notch checks which app and window are in front every 5 seconds and sorts the time into your areas using the same keywords as capture. Idle time is skipped. The week card shows hours per day as stacked bars, your top areas, and the change from last week. Everything stays in a local JSON file. `scripts/week_report.py` turns a week into a plain-text summary (hours per area, busiest day, top apps, what moved against the same days last week) that my Sunday review reads.
 
 ![Week](docs/week.png)

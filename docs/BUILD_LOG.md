@@ -88,3 +88,13 @@ Designs picked from `design/handoffs-sound-options-dec4.html` (Handoffs A, folde
 - Every write reads the file fresh, needs the full line to match, and swaps that one line only, keeping every other byte. If another terminal changed the line, nothing is written and the card says so.
 - Count badge on the closed pill, red when anything is past due, yellow when it is only today's. No auto open. Files are read every 2 minutes and right after each tap.
 - Code in `notch/reminders.py`, drawing in `draw_rem` in ui.py, tests in `tests/test_reminders.py` (run `.venv\Scripts\python -m pytest tests`).
+
+## Added Dec 6, Settings card, light mode and a Spotify fix
+- Gear top right of the song card flips to Settings (Marcus picked design B, Control Center tiles, page https://claude.ai/artifact/TbFwUPZq6mRtJyuSH58puZ). Done or a swipe goes back to the song.
+- Dark, Light or Auto (Auto follows Windows apps light or dark, checked every 30 s). Light uses Apple light greys and GitHub's light heatmap greens, busy days dark. Dark heatmap now uses GitHub's dark greens.
+- How it works. The colours at the top of ui.py are shared objects and `use_theme()` repaints them in place, per piece, in `draw_piece`. Small pill shapes (rest, cover, talk, dots, alert, mail) stay black in light mode while the "Pill black" tile is on (Marcus picked a switch). The background fades from black to light as the pill grows into a card.
+- Tiles, Pill black, Auto hide, Any app (dictate anywhere), Paste, Startup (Start with Windows), Night jobs. Rows, Screen (tap steps through screens), Hide after (5, 10, 20, 30, 60 s), Weather, Countdowns, Cards (turn card pages off, the dots follow).
+- Weather and Countdowns change through the Alt+Space card. "Change" or "+ Add countdown" opens it with "city " or "countdown " typed in. "countdown Flight home dec 16" adds one, "city Vancouver" swaps that city (Open-Meteo place search, no key). Minus button removes a countdown.
+- Everything saves in config.json (theme, pill_black, auto_hide, hide_after, faces, countdowns, cities). The tray menu still works and stays in step.
+- Spotify fix (Dec 6). The notch said Nothing playing while Spotify played. The shuffle check (UI Automation) froze on the media thread after Spotify was reopened, which froze the whole song reader. It now runs on its own helper thread, a frozen helper is dropped after 5 s. Spotify also renamed its button to "Disable Shuffle for <playlist>", which now reads as shuffle on.
+- Tests in tests/test_settings.py.

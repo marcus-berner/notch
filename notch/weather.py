@@ -31,9 +31,16 @@ CODES = {
 class Weather(QObject):
     changed = Signal(object)   # list of dicts, one per city
 
-    def __init__(self):
+    def __init__(self, cities=None):
         super().__init__()
+        self.cities = [tuple(c) for c in cities] if cities else list(CITIES)
+        self.wake = threading.Event()
         threading.Thread(target=self._loop, daemon=True).start()
+
+    def set_cities(self, cities):
+        """New cities from the Settings card, fetched right away (Dec 6)."""
+        self.cities = [tuple(c) for c in cities]
+        self.wake.set()
 
     def _loop(self):
         while True:
@@ -43,11 +50,13 @@ class Weather(QObject):
                 ok = True
             except Exception:
                 log.exception("weather")
-            time.sleep(EVERY if ok else 60)
+            self.wake.wait(EVERY if ok else 60)
+            self.wake.clear()
 
     def _fetch(self):
-        lat = ",".join(str(c[1]) for c in CITIES)
-        lon = ",".join(str(c[2]) for c in CITIES)
+        cities = list(self.cities)
+        lat = ",".join(str(c[1]) for c in cities)
+        lon = ",".join(str(c[2]) for c in cities)
         url = ("https://api.open-meteo.com/v1/forecast?latitude=" + lat + "&longitude=" + lon
                + "&current=temperature_2m,weather_code,is_day&timezone=auto")
         with urllib.request.urlopen(url, timeout=15) as r:
@@ -55,9 +64,20 @@ class Weather(QObject):
         if isinstance(data, dict):
             data = [data]
         out = []
-        for (name, _, _), d in zip(CITIES, data):
+        for (name, _, _), d in zip(cities, data):
             cur = d["current"]
             desc, icon = CODES.get(int(cur["weather_code"]), ("", "cloud"))
             out.append({"name": name, "temp": f"{round(cur['temperature_2m'])}°",
                         "desc": desc, "icon": icon, "day": bool(cur.get("is_day", 1))})
         return out
+
+
+def find_city(name):
+    """Name to (name, lat, lon) with Open-Meteo's free place search, or None."""
+    from urllib.parse import quote
+    url = "https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&name=" + quote(name)
+    with urllib.request.urlopen(url, timeout=6) as r:
+        res = (json.loads(r.read().decode("utf-8")).get("results") or [None])[0]
+    if not res:
+        return None
+    return (res["name"], round(res["latitude"], 4), round(res["longitude"], 4))

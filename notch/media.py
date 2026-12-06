@@ -3,6 +3,8 @@ Checks once a second on its own thread, sends changes to the notch."""
 import asyncio
 import logging
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import QObject, Signal
 
@@ -124,13 +126,9 @@ class Media(QObject):
             return None
 
 
-class Shuffle:
-    """Spotify's shuffle through Windows accessibility (UI Automation).
-    Spotify ignores "shuffle on" from Windows media controls and reports plain
-    shuffle as off (only Smart Shuffle reads as on), found Dec 4. So the notch
-    reads and clicks Spotify's own shuffle button in the background, no window
-    flash. Button names cycle "Enable Shuffle" (off), "Enable Smart Shuffle"
-    (shuffle on), "Disable Smart Shuffle" (smart on). Runs on the media thread."""
+class _Uia:
+    """One helper thread's UI Automation objects. A fresh one is made when the
+    old thread freezes, so a stuck thread never shares objects with a new one."""
 
     def __init__(self):
         self.uia = None
@@ -176,7 +174,6 @@ class Shuffle:
             except Exception:
                 pass
             self.btn = None
-        import time
         if time.monotonic() - self.miss_at < 5:
             return None
         self.miss_at = time.monotonic()
@@ -198,7 +195,7 @@ class Shuffle:
                 return e
         return None
 
-    def _name(self):
+    def name(self):
         try:
             b = self._find()
             return (b.CurrentName or "") if b is not None else None
@@ -206,35 +203,81 @@ class Shuffle:
             self.btn = None
             return None
 
+    def toggle(self):
+        """Click once, return the new button name, or None with no Spotify window."""
+        if self.name() is None:
+            return None
+        b = self._find()
+        b.GetCurrentPattern(self.UIA.UIA_InvokePatternId).QueryInterface(
+            self.UIA.IUIAutomationInvokePattern).Invoke()
+        return self.name()
+
+
+class Shuffle:
+    """Spotify's shuffle through Windows accessibility (UI Automation).
+    Spotify ignores "shuffle on" from Windows media controls and reports plain
+    shuffle as off (only Smart Shuffle reads as on), found Dec 4. So the notch
+    reads and clicks Spotify's own shuffle button in the background, no window
+    flash. Button names cycle "Enable Shuffle" (off), "Enable Smart Shuffle"
+    (shuffle on), "Disable Smart Shuffle" (smart on).
+
+    Fix Dec 6. The accessibility calls run on their own helper thread, never on
+    the media thread. A call can freeze while Spotify starts or restarts, and
+    that froze the song reader too, so the notch showed "Nothing playing".
+    Now a frozen helper is dropped after STUCK seconds and a new one starts."""
+
+    STUCK = 5.0
+
+    def __init__(self):
+        self._fresh()
+
+    def _fresh(self):
+        self.pool = ThreadPoolExecutor(1, thread_name_prefix="shuffle")
+        self.w = _Uia()
+        self.fut = None
+        self.fut_at = 0.0
+        self.cached = None
+
+    def _reset(self):
+        log.warning("shuffle helper froze, starting a new one")
+        self.pool.shutdown(wait=False, cancel_futures=True)
+        self._fresh()
+
     def state(self, fallback):
-        """0 off, 1 shuffle, 2 Smart Shuffle."""
-        n = self._name()
+        """0 off, 1 shuffle, 2 Smart Shuffle. Never waits, uses the last answer."""
+        now = time.monotonic()
+        if self.fut is not None and self.fut.done():
+            try:
+                self.cached = self.fut.result()
+            except Exception:
+                self.cached = None
+            self.fut = None
+        if self.fut is None and now - self.fut_at > 0.4:
+            self.fut, self.fut_at = self.pool.submit(self.w.name), now
+        elif self.fut is not None and now - self.fut_at > self.STUCK:
+            self._reset()
+        n = self.cached
         if n is None:
             return 1 if fallback else 0
-        if n.startswith("Enable Shuffle"):
-            return 0
-        return 2 if n.startswith("Disable") else 1
-
-    def _click(self):
-        b = self._find()
-        if b is None:
-            return False
-        UIA = self.UIA
-        b.GetCurrentPattern(UIA.UIA_InvokePatternId).QueryInterface(
-            UIA.IUIAutomationInvokePattern).Invoke()
-        return True
+        if n.startswith("Disable Smart Shuffle"):
+            return 2
+        # "Enable Smart Shuffle", and since Dec 6 "Disable Shuffle for <playlist>", mean shuffle on
+        return 0 if n.startswith("Enable Shuffle") else 1
 
     async def toggle(self):
         """One press, one step of Spotify's own cycle, off, shuffle, Smart
         Shuffle, off (Marcus Dec 4). Spotify ignores clicks under about 1 s apart."""
         try:
-            if self._name() is None:
+            fut = self.pool.submit(self.w.toggle)
+            n = await asyncio.wait_for(asyncio.wrap_future(fut), timeout=self.STUCK)
+            if n is None:
                 log.info("shuffle, no Spotify window found")
                 return
-            self._click()
-            log.info("shuffle, now %s", self._name())
+            self.cached = n
+            log.info("shuffle, now %s", n)
+        except asyncio.TimeoutError:
+            self._reset()
         except Exception:
-            self.btn = None
             log.exception("shuffle toggle")
 
 

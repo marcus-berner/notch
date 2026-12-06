@@ -25,6 +25,62 @@ YELLOW = QColor("#FFD60A")
 SPOTIFY = QColor("#1ED760")
 GREY = QColor("#636366")
 SECONDARY = QColor("#8E8E93")   # Apple secondary label, section captions (audit Dec 5)
+FILL = QColor("#1C1C1E")        # raised rows, circles and tiles
+EDGE = QColor(255, 255, 255, 18)   # hairline round each piece
+PURE_W, PURE_K = QColor("#FFFFFF"), QColor("#000000")   # on coloured fills, never themed
+# GitHub's own heatmap greens, empty then four levels (Marcus Dec 6)
+HEAT = [QColor(c) for c in ("#161B22", "#0E4429", "#006D32", "#26A641", "#39D353")]
+
+# Light and dark mode (Marcus Dec 6). The colours above are shared objects, so
+# use_theme() repaints them in place and every card follows. Dark is the look
+# the notch always had. Light uses Apple's light greys and GitHub's light
+# heatmap, where busy days are dark.
+THEMES = {
+    "dark": {"BLACK": "#000000", "WHITE": "#FFFFFF", "MUTED": "#D1D1D6", "LINE": "#2C2C2E",
+             "GREY": "#636366", "SECONDARY": "#8E8E93", "FILL": "#1C1C1E", "EDGE": (255, 255, 255, 18),
+             "GREEN": "#30D158", "BLUE": "#0A84FF", "RED": "#FF453A", "YELLOW": "#FFD60A",
+             "HEAT": ("#161B22", "#0E4429", "#006D32", "#26A641", "#39D353")},
+    "light": {"BLACK": "#F5F5F7", "WHITE": "#1C1C1E", "MUTED": "#3A3A3C", "LINE": "#D8D8DC",
+              "GREY": "#AEAEB2", "SECONDARY": "#6C6C70", "FILL": "#E5E5EA", "EDGE": (0, 0, 0, 26),
+              "GREEN": "#24A148", "BLUE": "#007AFF", "RED": "#FF3B30", "YELLOW": "#E0A800",
+              "HEAT": ("#EBEDF0", "#9BE9A8", "#40C463", "#30A14E", "#216E39")},
+}
+THEME = "dark"
+
+
+def use_theme(name):
+    """Repaint the shared colours for dark or light. Cheap, runs per piece."""
+    global THEME
+    if name == THEME:
+        return
+    THEME = name
+    g = globals()
+    for k, v in THEMES[name].items():
+        if k == "HEAT":
+            for c, hx in zip(HEAT, v):
+                n = QColor(hx)
+                c.setRgb(n.red(), n.green(), n.blue())
+            continue
+        c = QColor(*v) if isinstance(v, tuple) else QColor(v)
+        g[k].setRgb(c.red(), c.green(), c.blue(), c.alpha())
+
+
+def tint(a):
+    """See-through overlay in the text colour, white on dark, ink on light."""
+    c = QColor(WHITE)
+    c.setAlpha(a)
+    return c
+
+
+def dim(c, a):
+    c = QColor(c)
+    c.setAlpha(a)
+    return c
+
+
+def mix(a, b, t):
+    return QColor(round(a.red() + (b.red() - a.red()) * t), round(a.green() + (b.green() - a.green()) * t),
+                  round(a.blue() + (b.blue() - a.blue()) * t))
 DOT = {"working": GREEN, "done": BLUE, "needs": RED, "idle": GREY}
 
 TOP = 6          # gap from the top edge of the screen
@@ -50,10 +106,12 @@ PILL = {"rest": (150, 36, 18), "open": (OPEN_W, OPEN_H_SONG, OPEN_PAD + ART_R),
         "hand": (OPEN_W, OPEN_H_EMPTY, OPEN_PAD + ART_R),
         "cover": (36, 36, 18), "talk": (340, 44, 22),
         "today": (OPEN_W, 0, OPEN_PAD + ART_R), "week": (OPEN_W, 0, OPEN_PAD + ART_R),
-        "rem": (320, 0, OPEN_PAD + ART_R)}
+        "rem": (320, 0, OPEN_PAD + ART_R), "set": (300, 0, OPEN_PAD + ART_R)}
 FACES = ("song", "hand", "rem", "today", "week")   # pages of the card, swipe or dots (rem added Dec 6)
-CARDS = ("open", "hand", "rem", "today", "week")   # pill modes that are an open card
-REM_W, REM_ROW, REM_CAP = 320, 24, 22     # Reminders card, next to Handoffs (Marcus Dec 6)
+CARDS = ("open", "hand", "rem", "today", "week", "set")
+CLOSED = ("rest", "cover", "talk", "capdone", "dots", "alert", "mail")   # small pill shapes   # pill modes that are an open card
+REM_W, REM_ROW, REM_CAP = 320, 24, 22
+SET_W, SET_ROW, SET_TILE = 300, 28, 52    # Settings card, gear on the song card (Marcus Dec 6)     # Reminders card, next to Handoffs (Marcus Dec 6)
 REM_MAX = {"due": 4, "tasks": 3, "coming": 2}   # rows shown per list, the caption has the full count
 REM_FLASH = 5.0      # seconds the Done or Tomorrow line with Undo stays
 BUBBLE_MAIL = (190, 36, 18)
@@ -132,6 +190,8 @@ def weather_icon(p, r, kind, day=True):
         cloud_c = QColor("#F2F6FC")
     else:
         cloud_c = QColor("#D5E0EE")
+    if THEME == "light":            # pale clouds vanish on a light card (Dec 6)
+        cloud_c, moon = cloud_c.darker(150), moon.darker(125)
     p.save()
     p.setPen(Qt.NoPen)
 
@@ -263,6 +323,7 @@ class NotchWindow(QWidget):
     jump = Signal(str)           # open this chat in VS Code, by session id (Dec 5)
     act = Signal(str, str)       # start, journal, night, file, brain, mail (Dec 5)
     rem = Signal(str, object)    # tick, snooze or undo plus the reminder or task dict (Dec 6)
+    setting = Signal(str, object)   # a change on the Settings card, app.py saves it (Dec 6)
 
     def __init__(self, state):
         super().__init__(None)
@@ -307,6 +368,12 @@ class NotchWindow(QWidget):
         self.rem_items = []                # rows on the Reminders card, by index
         self.rem_flash = None              # (message, time) after a tick or snooze
         self.rem_open = None               # the reminder line opened by a click
+        self.light = False                 # light mode on, set by app.py from settings (Dec 6)
+        self.pill_black = True             # small pill stays black in light mode
+        self.cfg = {}                      # the notch settings, shared with app.py
+        self.set_page = None               # settings sub page, cities, countdowns or cards
+        self.screen_label = lambda: "Main"
+        self.startup_on = lambda: False
 
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.PreciseTimer)
@@ -365,7 +432,8 @@ class NotchWindow(QWidget):
             self.bub_on.t = 0.0
             self.timer.start(16)
             return
-        card = {"hand": "hand", "rem": "rem", "today": "today", "week": "week"}.get(self.face, "open")
+        card = {"hand": "hand", "rem": "rem", "today": "today", "week": "week",
+                "set": "set"}.get(self.face, "open")
         if d.asks and not d.dictating:
             pm = card if self.hover == "pill" else "rest"
             bm = "ask"
@@ -386,6 +454,7 @@ class NotchWindow(QWidget):
             self.bub_face = "list"
         if pm not in CARDS:           # closed card starts on the song side again
             self.face, self.open_area, self.sound_open = "song", None, False
+            self.set_page = None
             self.hold_h = 0.0
 
         w, h, r = PILL[pm]
@@ -402,6 +471,8 @@ class NotchWindow(QWidget):
             h = WEEK_H
         if pm == "rem":
             h = self.rem_layout()[0]
+        if pm == "set":
+            h = self.set_h()
         if pm == "talk":
             w = 380
         if pm == "rest" and d.track.title:
@@ -551,7 +622,8 @@ class NotchWindow(QWidget):
         if self.hover is not None or self.in_wake_zone():
             self.last_near = now
         capping = bool(self.cap and self.cap.active)
-        want = talking or alert or capping or (now - self.last_near) < HIDE_AFTER
+        hide_after = self.cfg.get("hide_after", HIDE_AFTER) if self.cfg.get("auto_hide", True) else 1e9
+        want = talking or alert or capping or (now - self.last_near) < hide_after
         self.shown.t = 1.0 if want else 0.0
         self.shown.step(dt)
         self.set_click_through(self.shown.v < 0.05 and not self.state.d.asks)
@@ -691,7 +763,11 @@ class NotchWindow(QWidget):
                     return
 
     def press(self, name):
-        if name.startswith("face:"):
+        if name.startswith("set:"):
+            self.on_set(name[4:])
+        elif name == "gear":
+            self.flip("set")
+        elif name.startswith("face:"):
             self.flip(name[5:])
         elif name.startswith("sec:"):
             a = name[4:]
@@ -749,9 +825,16 @@ class NotchWindow(QWidget):
 
     def flip(self, face=None, step=1):
         """Song card, Handoffs card, Today card, and round again."""
-        new = face or FACES[(FACES.index(self.face) + step) % len(FACES)]
+        fs = self.faces()
+        if face is None and self.face == "set":     # swiping on Settings goes back to the song
+            face = "song"
+        cur = fs.index(self.face) if self.face in fs else 0
+        new = face or fs[(cur + step) % len(fs)]
         if new != self.face:
-            self.pill.next_slide = 1 if FACES.index(new) > FACES.index(self.face) else -1
+            order = fs + ("set",)
+            a = order.index(new) if new in order else 0
+            b = order.index(self.face) if self.face in order else 0
+            self.pill.next_slide = 1 if a > b else -1
         self.face = new
         if self.face == "hand" and self.open_area is None:
             g = self.hand_groups()
@@ -820,12 +903,24 @@ class NotchWindow(QWidget):
             self.draw_piece(p, self.bub, br, on, self.draw_bubble)
         p.end()
 
+    def theme_of(self, mode):
+        """Dark or light for one mode. Small pill shapes stay black in light mode
+        while the "Pill stays black" switch is on (Marcus Dec 6)."""
+        if not self.light:
+            return "dark"
+        return "dark" if mode in CLOSED and self.pill_black else "light"
+
     def draw_piece(self, p, shape, rect, alpha, painter_fn):
         path = squircle(rect, shape.r.v)
         p.save()
         p.setOpacity(alpha)
-        p.fillPath(path, BLACK)
-        p.setPen(QPen(QColor(255, 255, 255, 18), 1))
+        # background, a closed black pill fades to the light card as it grows
+        a, b = self.theme_of("rest"), self.theme_of("open")
+        t = 0.0 if not self.light else (1.0 if a == b else max(0.0, min(1.0, (shape.h.v - 44) / 70)))
+        bg = mix(QColor(THEMES["dark"]["BLACK"]), QColor(THEMES["light"]["BLACK"]), t)
+        p.fillPath(path, bg)
+        use_theme("light" if t > 0.5 else "dark")
+        p.setPen(QPen(EDGE, 1))
         p.drawPath(path)
         p.setClipPath(path)
         f = shape.fade
@@ -835,11 +930,13 @@ class NotchWindow(QWidget):
             p.save()
             p.translate(-dx * e, 0)
             p.setOpacity(alpha * max(0.0, 1 - f / 0.4))
+            use_theme(self.theme_of(shape.old_mode))
             painter_fn(p, shape.old_mode, rect)
             p.restore()
         p.save()
         p.translate(dx * (1 - e), 0)
         p.setOpacity(alpha * max(0.0, min(1.0, (f - 0.15 if shape.slide else f - 0.25) / 0.75)))
+        use_theme(self.theme_of(shape.mode))
         painter_fn(p, shape.mode, rect)
         p.restore()
         p.restore()
@@ -887,6 +984,8 @@ class NotchWindow(QWidget):
         elif mode == "week":
             self.draw_week(p, r)
             self.draw_foot(p, r, "week")
+        elif mode == "set":
+            self.draw_set(p, r)
         elif mode == "cap":
             self.draw_cap(p, r)
         elif mode == "capdone":
@@ -915,7 +1014,7 @@ class NotchWindow(QWidget):
         self.art(p, QRectF(x + P, y + P, 52, 52), ART_R)
         p.setPen(WHITE)
         p.setFont(font(14, QFont.Bold))
-        tw = W - P * 2 - 66 - (0 if t.title else 26)     # room for the sound button
+        tw = W - P * 2 - 66 - (26 if not t.title else 22)   # room for the gear and sound button
         self.text(p, QRectF(x + P + 66, y + P + 4, tw, 22), t.title or "Nothing playing")
         p.setPen(MUTED)
         p.setFont(font(12))
@@ -923,6 +1022,10 @@ class NotchWindow(QWidget):
                   t.artist if t.title else "Spotify")
         # cover art or Spotify logo opens the Spotify app (Marcus Dec 4)
         self.buttons, self.slider = {"spotify": QRectF(x + P, y + P, 52, 52)}, None
+        # gear top right opens Settings (Marcus picked design B, Dec 6)
+        gr = QRectF(x + W - P - 15, y + P - 3, 15, 15)
+        self.buttons["gear"] = gr.adjusted(-3, -3, 3, 3)
+        self.gear(p, gr, WHITE if gr.adjusted(-3, -3, 3, 3).contains(QPointF(self.mapFromGlobal(QCursor.pos()))) else SECONDARY)
         if not t.title:
             # sound output button top right when nothing plays (Marcus Dec 4)
             self.buttons["out"] = QRectF(x + W - P - 20, y + P + 17, 18, 18)
@@ -947,7 +1050,7 @@ class NotchWindow(QWidget):
             self.output_icon(p, self.buttons["out"], self.sound_open)
             v = d.volume
             p.setPen(Qt.NoPen)
-            p.setBrush(LINE if v is not None else QColor(44, 44, 46, 120))
+            p.setBrush(LINE if v is not None else dim(LINE, 120))
             p.drawRoundedRect(self.slider, 2, 2)
             if v is not None:
                 fill = QRectF(self.slider.x(), self.slider.y(), self.slider.width() * v, 4)
@@ -1015,8 +1118,9 @@ class NotchWindow(QWidget):
             return
         cx = r.center().x()
         p.setPen(Qt.NoPen)
-        for i, f in enumerate(FACES):
-            dx = cx - (len(FACES) - 1) * 6 + i * 12
+        fs = self.faces()
+        for i, f in enumerate(fs):
+            dx = cx - (len(fs) - 1) * 6 + i * 12
             p.setBrush(WHITE if f == face else GREY)
             p.drawEllipse(QPointF(dx, cy), 3, 3)
             self.buttons[f"face:{f}"] = QRectF(dx - 6, cy - 11, 12, 22)
@@ -1049,10 +1153,10 @@ class NotchWindow(QWidget):
                 a, its = data
                 rect = QRectF(x + P - 6, ry, W - P * 2 + 12, self.sec_h)
                 self.buttons[f"sec:{a}"] = rect
-                p.fillRect(QRectF(x + P, ry, W - P * 2, 1), QColor("#1C1C1E"))
+                p.fillRect(QRectF(x + P, ry, W - P * 2, 1), FILL)
                 if rect.contains(m):
                     p.setPen(Qt.NoPen)
-                    p.setBrush(QColor("#1C1C1E"))
+                    p.setBrush(FILL)
                     p.drawRoundedRect(rect.adjusted(0, 2, 0, -2), 8, 8)
                 p.setPen(Qt.NoPen)
                 p.setBrush(QColor(AREA_COLOR.get(a, "#8E8E93")))
@@ -1070,7 +1174,7 @@ class NotchWindow(QWidget):
                 hov = rect.contains(m)
                 if hov:
                     p.setPen(Qt.NoPen)
-                    p.setBrush(QColor("#1C1C1E"))
+                    p.setBrush(FILL)
                     p.drawRoundedRect(rect.adjusted(0, 1, 0, -1), 8, 8)
                 p.setFont(font(11))
                 hint = "copy"
@@ -1108,7 +1212,7 @@ class NotchWindow(QWidget):
         p.setPen(Qt.NoPen)
         p.setBrush(RED if late else YELLOW)
         p.drawRoundedRect(br, 9, 9)
-        p.setPen(WHITE if late else QColor("#000000"))
+        p.setPen(PURE_W if late else PURE_K)
         p.drawText(br, Qt.AlignCenter, s)
 
     def rem_open_h(self, item):
@@ -1220,7 +1324,7 @@ class NotchWindow(QWidget):
             day = ("today" if item["date"] == today else f"{d:%a}" if upcoming else f"{d:%b} {d.day}")
             if is_open:
                 p.setPen(Qt.NoPen)
-                p.setBrush(QColor("#1C1C1E"))
+                p.setBrush(FILL)
                 p.drawRoundedRect(rect.adjusted(0, 1, 0, -1), 10, 10)
                 p.setBrush(col)
                 p.drawEllipse(QRectF(x + P + 2, ry + 8 + 5, 6, 6))
@@ -1257,7 +1361,7 @@ class NotchWindow(QWidget):
                     self.buttons[key] = br
                     on = br.contains(m)
                     p.setPen(Qt.NoPen)
-                    p.setBrush(QColor(255, 255, 255, 46 if on else 22))
+                    p.setBrush(tint(46 if on else 22))
                     p.drawRoundedRect(br, 13, 13)
                     p.setPen(c)
                     p.drawText(br, Qt.AlignCenter, label)
@@ -1269,7 +1373,7 @@ class NotchWindow(QWidget):
                 continue
             if hov:
                 p.setPen(Qt.NoPen)
-                p.setBrush(QColor("#1C1C1E"))
+                p.setBrush(FILL)
                 p.drawRoundedRect(rect.adjusted(0, 1, 0, -1), 8, 8)
             p.setPen(Qt.NoPen)
             p.setBrush(col)
@@ -1339,7 +1443,7 @@ class NotchWindow(QWidget):
             self.buttons[f"dev:{key}"] = QRectF(cx - colw / 2, top + 2, colw, SOUND_ROW - 4)
             lit = snd.get("current") == key
             p.setPen(Qt.NoPen)
-            p.setBrush(GREEN if lit else QColor("#1C1C1E"))
+            p.setBrush(GREEN if lit else FILL)
             p.drawEllipse(c)
             if snd.get("busy") == key:
                 col = QColor(WHITE)
@@ -1351,7 +1455,7 @@ class NotchWindow(QWidget):
                 p.setPen(QPen(RED, 2))
                 p.setBrush(Qt.NoBrush)
                 p.drawEllipse(c.adjusted(-1, -1, 1, 1))
-            self.device_icon(p, c.adjusted(7, 7, -7, -7), kind, BLACK if lit else WHITE)
+            self.device_icon(p, c.adjusted(7, 7, -7, -7), kind, PURE_K if lit else WHITE)
             failed = snd.get("failed") == key
             p.setPen(RED if failed else (WHITE if lit else MUTED))
             p.setFont(font(9 if "\n" in label or failed else 10, QFont.Bold if lit else None))
@@ -1578,12 +1682,8 @@ class NotchWindow(QWidget):
                     continue
                 v = daily.get(d.isoformat(), 0) if d <= today else 0
                 cell = QRectF(hx + c * cstep, hy + r * step, cw, HEAT_CELL)
-                if v <= 0:
-                    col = QColor(255, 255, 255, 16)
-                else:
-                    lvl = sum(v > k for k in cuts)
-                    col = QColor(GREEN)
-                    col.setAlphaF((0.3, 0.5, 0.75, 1.0)[lvl])
+                # GitHub greens, dark mode bright for busy days, light mode dark (Dec 6)
+                col = HEAT[0] if v <= 0 else HEAT[1 + sum(v > k for k in cuts)]
                 p.setPen(Qt.NoPen)
                 p.setBrush(col)
                 p.drawRoundedRect(cell, 3, 3)
@@ -1619,7 +1719,7 @@ class NotchWindow(QWidget):
         for i, (ic, label, val, tr) in enumerate(tiles):
             r = QRectF(x + P + i * (tw + gap), ty, tw, 48)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(255, 255, 255, 14))
+            p.setBrush(tint(14))
             p.drawRoundedRect(r, 12, 12)
             self.stat_icon(p, QRectF(r.x() + 9, r.y() + 9, 11, 11), ic)
             p.setPen(MUTED)
@@ -1692,7 +1792,7 @@ class NotchWindow(QWidget):
             p.setPen(Qt.NoPen)
             p.setBrush(col)
             p.drawEllipse(c, 12, 12)
-            p.setPen(BLACK if hov else QColor(AREA_COLOR.get(a, "#FFFFFF")))
+            p.setPen(PURE_K if hov else QColor(AREA_COLOR.get(a, "#FFFFFF")))
             p.setFont(font(9, QFont.Bold))
             p.drawText(rect, Qt.AlignCenter, START_LETTERS.get(a, a[:1].upper()))
         p.setPen(GREEN if hovered else GREY)
@@ -1750,7 +1850,7 @@ class NotchWindow(QWidget):
                 self.buttons[f"journal:{k}"] = rr
             hov = rr.contains(m) and not done
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(255, 255, 255, 34 if hov else 16))
+            p.setBrush(tint(34 if hov else 16))
             p.drawRoundedRect(rr, 14, 14)
             c = QPointF(rr.x() + 16, rr.center().y())
             if done:
@@ -1773,9 +1873,9 @@ class NotchWindow(QWidget):
         sw = QRectF(x + W - P - 40, cy + 4, 40, 22)
         self.buttons["night"] = sw.adjusted(-6, -4, 4, 4)
         p.setPen(Qt.NoPen)
-        p.setBrush(GREEN if on else (LINE if on is not None else QColor(44, 44, 46, 120)))
+        p.setBrush(GREEN if on else (LINE if on is not None else dim(LINE, 120)))
         p.drawRoundedRect(sw, 11, 11)
-        p.setBrush(WHITE)
+        p.setBrush(PURE_W)
         p.drawEllipse(QPointF(sw.right() - 11 if on else sw.x() + 11, sw.center().y()), 9, 9)
         cy += 36
         # recent work files
@@ -1789,7 +1889,7 @@ class NotchWindow(QWidget):
                 hov = rr.contains(m)
                 if hov:
                     p.setPen(Qt.NoPen)
-                    p.setBrush(QColor(255, 255, 255, 22))
+                    p.setBrush(tint(22))
                     p.drawRoundedRect(rr, 7, 7)
                 ext = name.rsplit(".", 1)[-1].lower()
                 col = {"pptx": "#FF9F0A", "docx": "#0A84FF", "xlsx": "#30D158", "pdf": "#FF453A",
@@ -1801,6 +1901,268 @@ class NotchWindow(QWidget):
                 p.setFont(font(12))
                 self.text(p, QRectF(x + P + 16, cy, W - P * 2 - 16, 24), name.rsplit(".", 1)[0])
                 cy += 24
+
+    # ---- settings card, the gear on the song card flips to it (Marcus Dec 6) ----
+    def faces(self):
+        """Card pages in order, the ones turned off in Settings left out."""
+        on = self.cfg.get("faces")
+        return tuple(f for f in FACES if f == "song" or on is None or f in on)
+
+    def set_countdowns(self):
+        from datetime import date
+        from .today import COUNTDOWNS
+        today = date.today().isoformat()
+        return [c for c in self.cfg.get("countdowns", COUNTDOWNS) if c.get("date", "") >= today]
+
+    def set_h(self):
+        P = OPEN_PAD
+        if self.set_page == "city":
+            return P + 34 + 2 * SET_ROW + 30 + P
+        if self.set_page == "cd":
+            return P + 34 + (len(self.set_countdowns()) + 1) * SET_ROW + 8 + P
+        if self.set_page == "cards":
+            return P + 34 + 4 * SET_ROW + 8 + P
+        return P + 24 + 28 + 10 + SET_TILE * 2 + 8 + 10 + 5 * SET_ROW + 8
+
+    def gear(self, p, r, col):
+        """Small cog, eight teeth round a ring."""
+        c, rad = r.center(), r.width() / 2
+        p.save()
+        p.setPen(QPen(col, 2.2, Qt.SolidLine, Qt.RoundCap))
+        for i in range(8):
+            a = i * math.pi / 4
+            p.drawLine(QPointF(c.x() + math.cos(a) * rad * 0.62, c.y() + math.sin(a) * rad * 0.62),
+                       QPointF(c.x() + math.cos(a) * rad * 0.95, c.y() + math.sin(a) * rad * 0.95))
+        p.setPen(QPen(col, 1.8))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(c, rad * 0.55, rad * 0.55)
+        p.restore()
+
+    def tile_icon(self, p, r, kind, col):
+        p.save()
+        p.setPen(QPen(col, 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
+        x, y, w, h = r.x(), r.y(), r.width(), r.height()
+        if kind == "pill":
+            p.setBrush(col)
+            p.drawRoundedRect(QRectF(x, y + h * 0.3, w, h * 0.4), h * 0.2, h * 0.2)
+        elif kind == "autohide":
+            p.drawLine(QPointF(x, y + 2), QPointF(x + w, y + 2))
+            p.drawLine(QPointF(x + w / 2, y + 6), QPointF(x + w / 2, y + h))
+            p.drawLine(QPointF(x + w / 2 - 4, y + 10), QPointF(x + w / 2, y + 6))
+            p.drawLine(QPointF(x + w / 2 + 4, y + 10), QPointF(x + w / 2, y + 6))
+        elif kind == "anyapp":
+            self.mic(p, r.adjusted(2, 0, -2, 0), col)
+        elif kind == "paste":
+            p.drawRoundedRect(QRectF(x + 1, y + 2, w - 2, h - 2), 2.5, 2.5)
+            p.drawLine(QPointF(x + w * 0.35, y + 2), QPointF(x + w * 0.65, y + 2))
+            p.drawLine(QPointF(x + 4, y + h * 0.55), QPointF(x + w - 4, y + h * 0.55))
+        elif kind == "startup":
+            p.drawArc(QRectF(x + 1, y + 2, w - 2, h - 2), 120 * 16, -240 * 16)
+            p.drawLine(QPointF(x + w / 2, y), QPointF(x + w / 2, y + h * 0.45))
+        elif kind == "night":
+            path = QPainterPath()
+            path.addEllipse(QRectF(x, y, w, h))
+            cut = QPainterPath()
+            cut.addEllipse(QRectF(x + w * 0.35, y - h * 0.15, w, h))
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            p.drawPath(path.subtracted(cut))
+        p.restore()
+
+    def set_header(self, p, x, y, W, P, title, back=False):
+        p.setPen(WHITE)
+        p.setFont(font(14, QFont.Bold))
+        if back:
+            br = QRectF(x + P - 4, y + P - 6, 90, 26)
+            self.buttons["set:back"] = br
+            p.setPen(BLUE)
+            p.setFont(font(12, QFont.Bold))
+            p.drawText(br.adjusted(4, 0, 0, 0), Qt.AlignVCenter, "‹ Settings")
+            p.setPen(WHITE)
+            p.setFont(font(14, QFont.Bold))
+            p.drawText(QRectF(x + P, y + P - 4, W - P * 2, 22), Qt.AlignCenter, title)
+        else:
+            p.drawText(QRectF(x + P, y + P - 4, 140, 22), Qt.AlignVCenter, title)
+        dr = QRectF(x + W - P - 50, y + P - 6, 54, 26)
+        self.buttons["set:done"] = dr
+        p.setPen(BLUE)
+        p.setFont(font(12, QFont.Bold))
+        p.drawText(dr.adjusted(0, 0, -4, 0), Qt.AlignVCenter | Qt.AlignRight, "Done")
+
+    def set_row(self, p, rr, label, value="", more=False, first=False, hov=False):
+        if not first:
+            p.fillRect(QRectF(rr.x(), rr.y(), rr.width(), 1), LINE)
+        if hov:
+            p.setPen(Qt.NoPen)
+            p.setBrush(tint(16))
+            p.drawRoundedRect(rr.adjusted(-6, 1, 6, 0), 7, 7)
+        p.setPen(WHITE)
+        p.setFont(font(12, QFont.Bold))
+        p.drawText(rr, Qt.AlignVCenter | Qt.AlignLeft, label)
+        p.setPen(MUTED)
+        p.setFont(font(12))
+        lw = QFontMetricsF(font(12, QFont.Bold)).horizontalAdvance(label) + 16
+        self.text_right(p, QRectF(rr.x() + lw, rr.y(), rr.width() - lw, rr.height()),
+                        value + ("  ›" if more else ""))
+
+    def text_right(self, p, r, s):
+        fm = QFontMetricsF(p.font())
+        p.drawText(r, Qt.AlignVCenter | Qt.AlignRight, fm.elidedText(s, Qt.ElideLeft, r.width()))
+
+    def switch(self, p, sw, on):
+        p.setPen(Qt.NoPen)
+        p.setBrush(GREEN if on else LINE)
+        p.drawRoundedRect(sw, sw.height() / 2, sw.height() / 2)
+        p.setBrush(PURE_W)
+        k = sw.height() / 2
+        p.drawEllipse(QPointF(sw.right() - k if on else sw.x() + k, sw.center().y()), k - 2, k - 2)
+
+    def draw_set(self, p, r):
+        """Settings card. Dark, Light or Auto on top, six switch tiles like the
+        iPhone Control Center, then rows that open a sub page or step a value."""
+        self.buttons, self.slider = {}, None
+        x, y, W, P = r.x(), r.y(), SET_W, OPEN_PAD
+        m = QPointF(self.mapFromGlobal(QCursor.pos()))
+        cfg = self.cfg
+        if self.set_page:
+            return self.draw_set_page(p, x, y, W, P, m)
+        self.set_header(p, x, y, W, P, "Settings")
+        # Dark, Light, Auto
+        sy = y + P + 24
+        seg = QRectF(x + P, sy, W - P * 2, 28)
+        p.setPen(Qt.NoPen)
+        p.setBrush(FILL)
+        p.drawRoundedRect(seg, 9, 9)
+        cur = cfg.get("theme", "dark")
+        sw = (seg.width() - 4) / 3
+        for i, (key, label) in enumerate((("dark", "Dark"), ("light", "Light"), ("auto", "Auto"))):
+            sr = QRectF(seg.x() + 2 + i * sw, sy + 2, sw, 24)
+            self.buttons[f"set:theme:{key}"] = sr
+            if key == cur:
+                p.setPen(Qt.NoPen)
+                p.setBrush(PURE_W if THEME == "light" else QColor("#48484A"))
+                p.drawRoundedRect(sr, 7, 7)
+            p.setPen(WHITE if key == cur else MUTED)
+            p.setFont(font(12, QFont.Bold if key == cur else None))
+            p.drawText(sr, Qt.AlignCenter, label)
+        # six tiles
+        ty = sy + 28 + 10
+        today = self.state.d.today or {}
+        tiles = (("pill", "Pill black", cfg.get("pill_black", True)),
+                 ("autohide", "Auto hide", cfg.get("auto_hide", True)),
+                 ("anyapp", "Any app", bool(cfg.get("dictate_anywhere"))),
+                 ("paste", "Paste", cfg.get("paste", True)),
+                 ("startup", "Startup", self.startup_on()),
+                 ("night", "Night jobs", today.get("night_on")))
+        tw = (W - P * 2 - 16) / 3
+        for i, (key, label, on) in enumerate(tiles):
+            tr = QRectF(x + P + (i % 3) * (tw + 8), ty + (i // 3) * (SET_TILE + 8), tw, SET_TILE)
+            self.buttons[f"set:tile:{key}"] = tr
+            hov = tr.contains(m)
+            p.setPen(Qt.NoPen)
+            p.setBrush(BLUE.lighter(110) if on and hov else BLUE if on else (tint(40) if hov else FILL))
+            p.drawRoundedRect(tr, 14, 14)
+            col = PURE_W if on else WHITE
+            if on is None:
+                col = SECONDARY
+            self.tile_icon(p, QRectF(tr.x() + 11, tr.y() + 10, 14, 14), key, col)
+            p.setPen(col)
+            p.setFont(font(11, QFont.Bold))
+            p.drawText(QRectF(tr.x() + 11, tr.bottom() - 22, tw - 14, 16), Qt.AlignVCenter, label)
+        # rows
+        ry = ty + SET_TILE * 2 + 8 + 10
+        cities = ", ".join(c.name for c in (self.state.d.cities or [])) or "Not loaded"
+        on_faces = [f for f in self.faces() if f != "song"]
+        hide = f"{int(cfg.get('hide_after', HIDE_AFTER))} s" if cfg.get("auto_hide", True) else "Off"
+        rows = (("screen", "Screen", self.screen_label(), False),
+                ("hide", "Hide after", hide, False),
+                ("city", "Weather", cities, True),
+                ("cd", "Countdowns", str(len(self.set_countdowns())), True),
+                ("cards", "Cards", f"{len(on_faces)} of {len(FACES) - 1}", True))
+        for i, (key, label, val, more) in enumerate(rows):
+            rr = QRectF(x + P, ry + i * SET_ROW, W - P * 2, SET_ROW)
+            self.buttons[f"set:row:{key}"] = rr
+            self.set_row(p, rr, label, val, more, first=i == 0, hov=rr.contains(m))
+
+    def draw_set_page(self, p, x, y, W, P, m):
+        page = self.set_page
+        title = {"city": "Weather", "cd": "Countdowns", "cards": "Cards"}[page]
+        self.set_header(p, x, y, W, P, title, back=True)
+        ry = y + P + 34
+        if page == "city":
+            for i, c in enumerate((self.state.d.cities or [])[:2]):
+                rr = QRectF(x + P, ry + i * SET_ROW, W - P * 2, SET_ROW)
+                self.set_row(p, rr, c.name, "", first=i == 0, hov=rr.contains(m))
+                cr = QRectF(rr.right() - 60, rr.y(), 60, rr.height())
+                self.buttons[f"set:city:{i}"] = rr
+                p.setPen(BLUE)
+                p.setFont(font(12, QFont.Bold))
+                p.drawText(cr, Qt.AlignVCenter | Qt.AlignRight, "Change")
+            p.setPen(SECONDARY)
+            p.setFont(font(11))
+            p.drawText(QRectF(x + P, ry + 2 * SET_ROW + 4, W - P * 2, 22), Qt.AlignVCenter,
+                       "Change opens Alt+Space, type the city, Enter")
+        elif page == "cd":
+            from datetime import date
+            cds = self.set_countdowns()
+            for i, c in enumerate(cds):
+                rr = QRectF(x + P, ry + i * SET_ROW, W - P * 2, SET_ROW)
+                try:
+                    d = date.fromisoformat(c["date"])
+                    when = f"{d:%b} {d.day}"
+                except Exception:
+                    when = c.get("date", "")
+                self.set_row(p, QRectF(rr.x(), rr.y(), rr.width() - 30, rr.height()), c.get("label", ""),
+                             when, first=i == 0)
+                if i:
+                    pass
+                xr = QRectF(rr.right() - 22, rr.center().y() - 11, 22, 22)
+                self.buttons[f"set:cdrm:{i}"] = xr.adjusted(-4, -3, 4, 3)
+                hov = xr.adjusted(-4, -3, 4, 3).contains(m)
+                p.setPen(Qt.NoPen)
+                p.setBrush(RED if hov else FILL)
+                p.drawEllipse(xr.adjusted(3, 3, -3, -3))
+                p.setPen(QPen(PURE_W if hov else MUTED, 1.6, Qt.SolidLine, Qt.RoundCap))
+                c0 = xr.center()
+                p.drawLine(QPointF(c0.x() - 3.5, c0.y()), QPointF(c0.x() + 3.5, c0.y()))
+            ar = QRectF(x + P, ry + len(cds) * SET_ROW, W - P * 2, SET_ROW)
+            self.buttons["set:cdadd"] = ar
+            if cds:
+                p.fillRect(QRectF(ar.x(), ar.y(), ar.width(), 1), LINE)
+            p.setPen(BLUE)
+            p.setFont(font(12, QFont.Bold))
+            p.drawText(ar, Qt.AlignVCenter, "+  Add countdown")
+        elif page == "cards":
+            names = {"hand": "Handoffs", "rem": "Reminders", "today": "Today", "week": "Week"}
+            on = self.faces()
+            for i, f in enumerate(FACES[1:]):
+                rr = QRectF(x + P, ry + i * SET_ROW, W - P * 2, SET_ROW)
+                self.buttons[f"set:face:{f}"] = rr
+                self.set_row(p, rr, names.get(f, f), first=i == 0, hov=rr.contains(m))
+                self.switch(p, QRectF(rr.right() - 38, rr.center().y() - 10, 38, 20), f in on)
+
+    def on_set(self, what):
+        """Clicks on the settings card. Moving between pages stays here, real
+        changes go to app.py, which saves them in config.json."""
+        if what == "done":
+            self.set_page = None
+            self.flip("song")
+        elif what == "back":
+            self.set_page = None
+            self.relayout()
+        elif what.startswith("row:"):
+            key = what[4:]
+            if key in ("city", "cd", "cards"):
+                self.set_page = key
+                self.relayout()
+            else:
+                self.setting.emit(key, None)
+        elif what.startswith(("theme:", "tile:", "city:", "cdrm:", "face:")):
+            kind, val = what.split(":", 1)
+            self.setting.emit(kind, val)
+        elif what == "cdadd":
+            self.setting.emit("cdadd", None)
 
     def caption(self, p, r, text, align=Qt.AlignLeft):
         """Small grey capitals, Apple section header style (audit Dec 5)."""
@@ -1949,7 +2311,7 @@ class NotchWindow(QWidget):
                     break
                 cr = QRectF(cx, cy, w, 22)
                 p.setPen(Qt.NoPen)
-                p.setBrush(QColor("#1C1C1E"))
+                p.setBrush(FILL)
                 p.drawRoundedRect(cr, 11, 11)
                 tx2 = cx + 10
                 if dot:
@@ -1981,7 +2343,7 @@ class NotchWindow(QWidget):
                 self.cap_buttons[i] = rr
                 if i == c.sel:
                     p.setPen(Qt.NoPen)
-                    p.setBrush(QColor("#1C1C1E"))
+                    p.setBrush(FILL)
                     p.drawPath(squircle(rr, 10))
                 p.setPen(Qt.NoPen)
                 p.setBrush(YELLOW if c.dupe and c.plan.kind != "search" else BLUE)
@@ -2112,7 +2474,7 @@ class NotchWindow(QWidget):
             if live:
                 self.inbox_btns[press] = br
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(255, 255, 255, 40 if hov else 16))
+            p.setBrush(tint(40 if hov else 16))
             p.drawRoundedRect(br, 9, 9)
             p.setFont(font(12, QFont.Bold))
             p.setPen(WHITE)
@@ -2176,7 +2538,7 @@ class NotchWindow(QWidget):
             bx = x + P + i * colw + colw * 0.2
             bwid = colw * 0.6
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#1C1C1E"))
+            p.setBrush(FILL)
             p.drawRoundedRect(QRectF(bx, cy, bwid, bar_h), 4, 4)
             yb = cy + bar_h
             clip = QPainterPath()
@@ -2456,7 +2818,7 @@ class NotchWindow(QWidget):
             # fade only when words scroll off the left, so Listening and
             # Finishing show in full (Marcus Dec 4)
             g = QLinearGradient(r.x(), 0, r.x() + r.width() * 0.35, 0)
-            g.setColorAt(0, QColor(0, 0, 0, 255))
-            g.setColorAt(1, QColor(0, 0, 0, 0))
+            g.setColorAt(0, dim(BLACK, 255))
+            g.setColorAt(1, dim(BLACK, 0))
             p.fillRect(QRectF(r.x(), r.y(), r.width() * 0.35, r.height()), g)
         p.restore()

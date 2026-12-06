@@ -13,7 +13,7 @@ from datetime import date
 from pathlib import Path
 
 from .brain import Brain, Match
-from .parse import Plan, fmt_day, parse
+from .parse import Plan, fmt_day, parse, pull_date, tidy
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "capture_config.json"
@@ -53,6 +53,8 @@ class Capture:
         self.active = False
         self.mode = "capture"
         self.last = None          # (path, line) of the last filed line, for undo
+        self.setting_cb = None    # app.py, saves a countdown or weather city (Dec 6)
+        self.city_slot = 1        # which weather city "city <name>" replaces
         self.reset()
 
     # ---------- state ----------
@@ -72,6 +74,23 @@ class Capture:
         self.active = True
         self.mode = "capture"     # capture or inbox
 
+    def prefill(self, s: str):
+        """Open with words already typed, the Settings card uses it (Dec 6)."""
+        self.text, self.cursor = s, len(s)
+        self._changed()
+
+    def setting_cmd(self):
+        """"countdown <name> <date>" or "city <name>", typed for the Settings card.
+        Returns (kind, data) or None."""
+        t = self.text.strip()
+        first, _, rest = t.partition(" ")
+        if first.lower() == "countdown" and self.setting_cb:
+            d, label = pull_date(rest, date.today())
+            return "countdown", {"label": tidy(label), "date": d}
+        if first.lower() == "city" and self.setting_cb:
+            return "city", {"name": rest.strip(), "slot": self.city_slot}
+        return None
+
     def task_line(self, text: str, hint: str = ""):
         """File a task from another card (inbox). Area guessed from the words."""
         from .parse import Plan, pull_area
@@ -87,6 +106,12 @@ class Capture:
 
     # ---------- what the notch shows ----------
     def chips(self) -> list[Chip]:
+        cmd = self.setting_cmd()
+        if cmd:
+            out = [Chip("Countdown" if cmd[0] == "countdown" else "Weather", "#BF5AF2", True)]
+            if cmd[0] == "countdown" and cmd[1]["date"]:
+                out.append(Chip(fmt_day(cmd[1]["date"]), "#D1D1D6"))
+            return out
         p = self.plan
         label, col = KIND[p.kind]
         if p.kind == "search":
@@ -100,13 +125,13 @@ class Capture:
         return out
 
     def preview(self) -> str:
-        if self.plan.kind == "search" or not self.plan.text:
+        if self.setting_cmd() or self.plan.kind == "search" or not self.plan.text:
             return ""
         line, _ = self.brain.render(self.plan)
         return line
 
     def where(self) -> str:
-        if self.plan.kind == "search":
+        if self.setting_cmd() or self.plan.kind == "search":
             return ""
         return self.brain.render(self.plan)[1]
 
@@ -116,6 +141,17 @@ class Capture:
     def hint(self) -> str:
         if self.error:
             return self.error
+        cmd = self.setting_cmd()
+        if cmd and cmd[0] == "countdown":
+            if not cmd[1]["label"]:
+                return "Type a name and a date, like Flight home dec 16"
+            if not cmd[1]["date"]:
+                return "Add a date, like dec 16 or fri"
+            return f"Enter adds the countdown {cmd[1]['label']}, {fmt_day(cmd[1]['date'])}"
+        if cmd:
+            if not cmd[1]["name"]:
+                return "Type a city, like Vancouver"
+            return f"Enter sets weather city {cmd[1]['slot'] + 1} to {cmd[1]['name']}"
         if self.is_undo():
             return ("Enter takes back " + self.last[1][:60]) if self.last else "Nothing filed yet to take back"
         if self.text.strip().lower() in ("inbox", "mail", "email"):
@@ -129,7 +165,7 @@ class Capture:
         return "Enter files it · Tab changes the area"
 
     def rows(self) -> list[Match]:
-        if self.is_undo():
+        if self.is_undo() or self.setting_cmd():
             return []
         if self.plan.kind == "search":
             return self.hits
@@ -144,7 +180,8 @@ class Capture:
         if self.area_override and self.plan.kind != "search":
             self.plan.area, self.plan.area_from = self.area_override, "typed"
         self.dupe = self.brain.find_duplicate(self.plan)
-        self.hits = self.brain.search(self.plan.text) if self.plan.kind == "search" and len(self.text.strip()) > 1 else []
+        self.hits = (self.brain.search(self.plan.text)
+                     if self.plan.kind == "search" and len(self.text.strip()) > 1 and not self.setting_cmd() else [])
         self.sel = 0
 
     def insert(self, s: str):
@@ -196,6 +233,23 @@ class Capture:
     def submit(self, force=False) -> str:
         """Returns "close", "flash" or "" (stay open)."""
         rows = self.rows()
+        cmd = self.setting_cmd()
+        if cmd:
+            kind, data = cmd
+            if kind == "countdown" and not (data["label"] and data["date"]):
+                return ""
+            if kind == "city" and not data["name"]:
+                return ""
+            try:
+                msg = self.setting_cb(kind, data)
+            except Exception as e:
+                self.log(f"setting from capture failed: {e}")
+                msg = None
+            if not msg:
+                self.error = "Could not find that city" if kind == "city" else "Could not save it"
+                return ""
+            self.flash = msg
+            return "flash"
         if self.is_undo():
             return self.take_back()
         if self.text.strip().lower() in ("inbox", "mail", "email"):

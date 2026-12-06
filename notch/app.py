@@ -26,7 +26,7 @@ from .today import Today, brain_note, set_night
 from .mail import Mail
 from .media import Media, Volume
 from .state import City, NotchState, Terminal, Track, load_sample
-from .weather import Weather
+from .weather import Weather, find_city
 from . import ui
 from .ui import NotchWindow, squircle
 
@@ -63,6 +63,17 @@ def set_startup(on: bool):
                        creationflags=0x08000000, check=False)
     elif STARTUP.exists():
         STARTUP.unlink()
+
+
+def windows_light():
+    """True when Windows apps are set to light mode."""
+    try:
+        import winreg
+        k = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                           r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        return bool(winreg.QueryValueEx(k, "AppsUseLightTheme")[0])
+    except Exception:
+        return False
 
 
 def tray_icon():
@@ -103,7 +114,7 @@ class App:
         self.dict.has_ask = lambda: bool(self.state.d.asks)
         self.dict.hotkey.connect(self.answer_first)
         self.win.answer.connect(self.answer_first)
-        self.weather = Weather()
+        self.weather = Weather(self.cfg.get("cities"))
         self.weather.changed.connect(self.on_weather)
         self.claude = Claude()
         self.claude.changed.connect(lambda ts, pct: self.state.update(terminals=ts, session_pct=pct))
@@ -151,6 +162,16 @@ class App:
         self.cap_hk.failed.connect(lambda m: log.warning("capture hotkey: %s", m))
         self.cap_hk.start()
         self.qt.aboutToQuit.connect(self.cap_hk.stop)
+        # Settings card, gear on the song card (Marcus Dec 6)
+        self.win.cfg = self.cfg
+        self.win.screen_label = self.screen_label
+        self.win.startup_on = STARTUP.exists
+        self.win.setting.connect(self.on_setting)
+        self.cap.setting_cb = self.on_cap_setting
+        self.apply_theme()
+        self.theme_timer = QTimer()                 # Auto follows Windows light or dark
+        self.theme_timer.timeout.connect(self.apply_theme)
+        self.theme_timer.start(30000)
         self.place()
         self.win.show()
         self.mirrored = False
@@ -356,6 +377,99 @@ class App:
                 self.hand.use(hid)
         elif what == "undo":
             self.hand.undo(hid)
+
+    # ---- settings card (Dec 6) ---------------------------------------------
+    def apply_theme(self):
+        mode = self.cfg.get("theme", "dark")
+        light = mode == "light" or (mode == "auto" and windows_light())
+        changed = (light, self.cfg.get("pill_black", True)) != (self.win.light, self.win.pill_black)
+        self.win.light, self.win.pill_black = light, self.cfg.get("pill_black", True)
+        if changed:
+            self.win.update()
+
+    def screen_label(self):
+        cur = self.cfg.get("screen", "main")
+        for i, s in enumerate(self.screens(), 1):
+            if s.name() == cur:
+                return f"Screen {i}"
+        return "Main"
+
+    def on_setting(self, kind, val):
+        """One change from the Settings card. Saved to config.json at once."""
+        log.info("setting %s %s", kind, val)
+        cfg = self.cfg
+        try:
+            if kind == "theme":
+                cfg["theme"] = val
+            elif kind == "tile":
+                if val == "pill":
+                    cfg["pill_black"] = not cfg.get("pill_black", True)
+                elif val == "autohide":
+                    cfg["auto_hide"] = not cfg.get("auto_hide", True)
+                elif val == "anyapp":
+                    self.set_anywhere(not cfg.get("dictate_anywhere"))
+                elif val == "paste":
+                    self.set_paste(not cfg.get("paste", True))
+                elif val == "startup":
+                    set_startup(not STARTUP.exists())
+                elif val == "night":
+                    on = (self.state.d.today or {}).get("night_on")
+                    if on is not None:
+                        self.on_act("night", "off" if on else "on")
+            elif kind == "screen":
+                names = ["main"] + [s.name() for s in self.screens()]
+                cur = cfg.get("screen", "main")
+                i = names.index(cur) if cur in names else 0
+                self.pick_screen(names[(i + 1) % len(names)])
+            elif kind == "hide":
+                steps = [5, 10, 20, 30, 60]
+                cur = cfg.get("hide_after", 10)
+                cfg["hide_after"] = next((s for s in steps if s > cur), steps[0])
+                cfg["auto_hide"] = True
+            elif kind == "face":
+                faces = cfg.get("faces") or ["hand", "rem", "today", "week"]
+                faces = [f for f in faces if f != val] if val in faces else faces + [val]
+                cfg["faces"] = [f for f in ("hand", "rem", "today", "week") if f in faces]
+            elif kind == "cdrm":
+                cds = self.win.set_countdowns()
+                i = int(val)
+                if i < len(cds):
+                    cfg["countdowns"] = [c for c in cds if c is not cds[i]]
+                    self.today.refresh()
+            elif kind in ("cdadd", "city"):
+                self.cap.city_slot = int(val) if kind == "city" else 1
+                self.keys.open_card(self.win.pos())
+                self.cap.prefill("countdown " if kind == "cdadd" else "city ")
+                self.keys.changed.emit()
+            save_config(cfg)
+            self.apply_theme()
+            self.build_menu()
+            self.win.relayout()
+        except Exception:
+            log.exception("setting %s", kind)
+
+    def on_cap_setting(self, kind, data):
+        """A countdown or weather city typed in the Alt+Space card. Returns the
+        line the card flashes."""
+        if kind == "countdown":
+            cds = self.win.set_countdowns()
+            cds.append({"label": data["label"], "date": data["date"].isoformat()})
+            self.cfg["countdowns"] = sorted(cds, key=lambda c: c["date"])
+            save_config(self.cfg)
+            self.today.refresh()
+            return f"Countdown added, {data['label']}"
+        if kind == "city":
+            found = find_city(data["name"])
+            if not found:
+                return None
+            cities = [list(c) for c in self.weather.cities]
+            slot = min(data.get("slot", 1), len(cities) - 1)
+            cities[slot] = list(found)
+            self.cfg["cities"] = cities
+            save_config(self.cfg)
+            self.weather.set_cities(cities)
+            return f"Weather city set to {found[0]}"
+        return None
 
     def set_anywhere(self, on):
         self.cfg["dictate_anywhere"] = bool(on)
