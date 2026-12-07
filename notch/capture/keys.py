@@ -158,6 +158,10 @@ class KeyCatcher(QWidget):
             if r == "inbox" and self.inbox is not None:
                 c.mode = "inbox"
                 self.inbox.load()
+        elif c.is_later() and k in (Qt.Key_Left, Qt.Key_Right):      # quick times (Dec 6)
+            c.later_move(-1 if k == Qt.Key_Left else 1)
+        elif c.is_later() and k in (Qt.Key_Up, Qt.Key_Down, Qt.Key_Tab, Qt.Key_Backtab):
+            c.later_chat_move(-1 if k in (Qt.Key_Up, Qt.Key_Backtab) else 1)
         elif k == Qt.Key_Tab or k == Qt.Key_Backtab:
             c.cycle_area()
         elif k == Qt.Key_Backspace:

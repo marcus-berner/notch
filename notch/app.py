@@ -4,6 +4,7 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 import urllib.parse
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from .capture.hotkey import Hotkey
 from .capture.keys import KeyCatcher
 from .claude import Claude
 from .inbox import Inbox
+from .later import Later, load as load_job, title_of, update as update_job
 from .week import Week
 from .dictation import Dictation
 from .handoffs import Handoffs
@@ -39,6 +41,18 @@ logging.basicConfig(filename=ROOT / "notch.log", level=logging.INFO,
 log = logging.getLogger("notch")
 logging.getLogger("faster_whisper").setLevel(logging.WARNING)   # no line per caption
 logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
+# pythonw has no console, so a Python error in a Qt slot, a paint or a thread
+# used to vanish without a trace. Log them all (Dec 7, the notch went invisible
+# after a Send later reply run with nothing in this log).
+def _log_error(t, v, tb):
+    log.error("uncaught error", exc_info=(t, v, tb))
+
+
+sys.excepthook = _log_error
+threading.excepthook = lambda a: log.error("uncaught error in thread %s", a.thread and a.thread.name,
+                                           exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
 
 
 def load_config():
@@ -157,6 +171,14 @@ class App:
         self.week.changed.connect(lambda w: self.state.update(week=w))
         self.state.update(week=self.week.summary())
         self.qt.aboutToQuit.connect(self.week.flush)
+        # Send later, type later in the card, Later card page (Marcus Dec 6)
+        self.later = Later(log=log.info)
+        self.later.changed.connect(lambda d: self.state.update(later=d))
+        self.later.finished.connect(self.on_later_done)
+        self.mail.later_reply.connect(self.later.reply)
+        self.win.later.connect(self.on_later)
+        self.cap.later_cb = self.on_later_add
+        self.cap.chats_fn = lambda: [(t.id, t.area, t.status) for t in self.state.d.terminals]
         self.cap_hk = Hotkey(self.cap.cfg.get("hotkey", "alt+space"))
         self.cap_hk.pressed.connect(lambda: self.keys.toggle(self.win.pos()))
         self.cap_hk.failed.connect(lambda m: log.warning("capture hotkey: %s", m))
@@ -231,6 +253,8 @@ class App:
         a.triggered.connect(self.preview_talk)
         a = pv.addAction("Sample terminals")
         a.triggered.connect(lambda: load_sample(self.state))
+        a = pv.addAction("Confetti")
+        a.triggered.connect(lambda: self.win.celebrate(3))
         a = pv.addAction("Back to normal")
         a.triggered.connect(self.back_to_normal)
 
@@ -359,6 +383,44 @@ class App:
             self.mirrored = mirrored
             log.info("mirroring %s", mirrored)
             self.win.setVisible(not mirrored)
+        if not mirrored:
+            self.check_alive()
+
+    def check_alive(self):
+        """Watchdog (Dec 7). The notch once went invisible after a Send later
+        reply run while the app kept running, cause not found. Every 3 s check
+        the window is shown, on screen, topmost and animating, fix what is off
+        and log what it was, so the next time names the cause."""
+        try:
+            import ctypes
+            u, w = ctypes.windll.user32, self.win
+            hwnd = int(w.winId())
+            wrong = []
+            if not w.isVisible() or not u.IsWindowVisible(hwnd):
+                wrong.append("hidden")
+                w.show()
+            if u.IsIconic(hwnd):
+                wrong.append("minimized")
+                u.ShowWindow(hwnd, 4)                       # SW_SHOWNOACTIVATE
+            scr = w.screen().geometry() if w.screen() else None
+            if scr is not None and not scr.intersects(w.geometry()):
+                wrong.append(f"off screen at {w.geometry().getRect()}")
+                self.place()
+            if not u.GetWindowLongW(hwnd, -20) & 0x8:       # WS_EX_TOPMOST
+                wrong.append("not topmost")
+                u.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)  # TOPMOST, no size, move, activate
+            if w.windowOpacity() < 0.99:
+                wrong.append(f"opacity {w.windowOpacity():.2f}")
+                w.setWindowOpacity(1.0)
+            if not w.timer.isActive():
+                wrong.append("animation timer stopped")
+                w.timer.start(16)
+            if wrong:
+                log.warning("watchdog fixed %s (mails %d, mode %s/%s, shown %.2f)", ", ".join(wrong),
+                            len(self.state.d.mails or []), w.pill.mode, w.bub.mode, w.shown.v)
+                w.update()
+        except Exception:
+            log.exception("watchdog")
 
     def on_control(self, name):
         if name == "spotify":
@@ -377,6 +439,41 @@ class App:
                 self.hand.use(hid)
         elif what == "undo":
             self.hand.undo(hid)
+
+    # ---- Send later (Dec 6) -------------------------------------------------
+    def on_later_add(self, text, when, sid, name, editing=None):
+        if editing and load_job(editing) and load_job(editing).get("status") == "waiting":
+            session = "" if sid == "new" else sid
+            update_job(editing, text=text, title=title_of(text), when=when.isoformat(timespec="minutes"),
+                       chat=sid, chat_name=name, session=session)
+            log.info("later edited %s", editing)
+            self.later.tick()
+            return
+        self.later.add(text, when, sid, name)
+
+    def on_later(self, kind, jid):
+        """edit, cancel, now or open from the Later card."""
+        if kind == "open":
+            j = load_job(jid) or {}
+            self.jump_to_chat(j.get("session", ""))
+        elif kind == "edit":
+            j = load_job(jid)
+            if j:
+                self.keys.open_card(self.win.pos())
+                self.cap.edit_later(j)
+                self.keys.changed.emit()
+        else:
+            self.later.act(kind, jid)
+
+    def on_later_done(self, j):
+        """Blue bubble, one tap opens that exact chat in VS Code."""
+        import time as _t
+        word = "Later done" if j.get("status") == "done" else "Later failed"
+        url = ("vscode://anthropic.claude-code/open?session=" + urllib.parse.quote(j.get("session", ""))
+               if j.get("session") else "")
+        self.mail.alerts.insert(0, {"who": "Later", "later": word, "subject": j.get("title", ""),
+                                    "msgid": f"later-{j['id']}-{j.get('replies', 0)}", "t": _t.time(), "url": url})
+        self.mail.changed.emit(list(self.mail.alerts))
 
     # ---- settings card (Dec 6) ---------------------------------------------
     def apply_theme(self):
@@ -427,9 +524,9 @@ class App:
                 cfg["hide_after"] = next((s for s in steps if s > cur), steps[0])
                 cfg["auto_hide"] = True
             elif kind == "face":
-                faces = cfg.get("faces") or ["hand", "rem", "today", "week"]
+                faces = cfg.get("faces") or ["hand", "rem", "later", "today", "week"]
                 faces = [f for f in faces if f != val] if val in faces else faces + [val]
-                cfg["faces"] = [f for f in ("hand", "rem", "today", "week") if f in faces]
+                cfg["faces"] = [f for f in ("hand", "rem", "later", "today", "week") if f in faces]
             elif kind == "cdrm":
                 cds = self.win.set_countdowns()
                 i = int(val)

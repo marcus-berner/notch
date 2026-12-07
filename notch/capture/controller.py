@@ -55,6 +55,9 @@ class Capture:
         self.last = None          # (path, line) of the last filed line, for undo
         self.setting_cb = None    # app.py, saves a countdown or weather city (Dec 6)
         self.city_slot = 1        # which weather city "city <name>" replaces
+        self.later_cb = None      # app.py, schedules a Send later job (Dec 6)
+        self.chats_fn = lambda: []    # app.py, open terminals as (session id, title, status)
+        self.editing = None       # Send later job id being edited
         self.reset()
 
     # ---------- state ----------
@@ -68,11 +71,87 @@ class Capture:
         self.sel = 0
         self.flash = ""           # "Filed to Tasks, RCIG" after Enter
         self.error = ""
+        self.later_pick = 0       # quick time picked, Left Right (Send later, Dec 6)
+        self.later_chat = 0       # chat picked, Up Down, 0 is New chat
 
     def open(self):
         self.reset()
+        self.editing = None
         self.active = True
         self.mode = "capture"     # capture or inbox
+
+    # ---------- Send later (Dec 6, design B) ----------
+    def is_later(self) -> bool:
+        t = self.text.lstrip().lower()
+        return t == "later" or t.startswith("later ")
+
+    def later_chats(self) -> list[tuple[str, str, str]]:
+        try:
+            ts = list(self.chats_fn() or [])
+        except Exception:
+            ts = []
+        return [("new", "New chat", "")] + ts
+
+    def later_info(self, now=None) -> dict:
+        """Message, time and chat the later line would schedule right now."""
+        from datetime import datetime
+        from ..later import PICKS, fmt_when, quick_time, typed_time
+        now = now or datetime.now()
+        msg = self.text.lstrip()[5:].strip()
+        typed, rest = typed_time(msg, now)
+        pick = len(PICKS) - 1 if typed else min(self.later_pick, len(PICKS) - 1)
+        when = typed if typed else quick_time(pick, now)
+        chats = self.later_chats()
+        ci = min(self.later_chat, len(chats) - 1)
+        times = [quick_time(i, now) for i in range(len(PICKS))]
+        labels = [fmt_when(t, now) if t else "" for t in times]
+        if typed:
+            labels[-1] = fmt_when(typed, now)
+        return {"msg": rest if typed else msg, "when": when, "pick": pick, "typed": bool(typed),
+                "labels": labels, "chats": chats, "chat": ci,
+                "when_text": fmt_when(when, now) if when else ""}
+
+    def later_move(self, step):
+        from ..later import PICKS
+        if self.later_info()["typed"]:
+            return                     # a typed time wins, delete it to pick again
+        self.later_pick = (self.later_pick + step) % (len(PICKS) - 1)   # Type a time is for typing
+
+    def later_chat_move(self, step):
+        n = len(self.later_chats())
+        self.later_chat = (self.later_chat + step) % n
+
+    def edit_later(self, job):
+        """Edit on the Later card, the line comes back with its words and time."""
+        self.open()
+        self.editing = job["id"]
+        sid = job.get("session") or job.get("chat")
+        chats = self.later_chats()
+        self.later_chat = next((i for i, c in enumerate(chats) if c[0] == sid), 0)
+        from datetime import datetime
+        when = datetime.fromisoformat(job["when"])
+        t = f"{when:%b} {when.day} {when.hour % 12 or 12}:{when.minute:02d} {'am' if when.hour < 12 else 'pm'}"
+        self.prefill(f"later {job['text']} {t}")
+        self.later_info()   # warms the parse
+
+    def later_submit(self) -> str:
+        info = self.later_info()
+        if not info["msg"]:
+            self.error = "Type what Claude should do, after the word later"
+            return ""
+        if not info["when"]:
+            self.error = "Type a time, like fri 3pm or in 2 hours"
+            return ""
+        sid, name, _ = info["chats"][info["chat"]]
+        try:
+            self.later_cb(info["msg"], info["when"], sid, name, self.editing)
+        except Exception as e:
+            self.log(f"send later failed: {e}")
+            self.error = "Could not schedule it"
+            return ""
+        self.flash = f"Sends {info['when_text']}, {name if sid == 'new' else 'in ' + name}"[:60]
+        self.editing = None
+        return "flash"
 
     def prefill(self, s: str):
         """Open with words already typed, the Settings card uses it (Dec 6)."""
@@ -176,6 +255,10 @@ class Capture:
         if not keep_area:
             self.area_override = None
         self.error = ""
+        if self.is_later():                 # Send later line, no Brain search per key
+            self.plan = parse("", self.brain.areas)
+            self.dupe, self.hits, self.sel = None, [], 0
+            return
         self.plan = parse(self.text, self.brain.areas)
         if self.area_override and self.plan.kind != "search":
             self.plan.area, self.plan.area_from = self.area_override, "typed"
@@ -232,6 +315,8 @@ class Capture:
     # ---------- Enter ----------
     def submit(self, force=False) -> str:
         """Returns "close", "flash" or "" (stay open)."""
+        if self.is_later():
+            return self.later_submit()
         rows = self.rows()
         cmd = self.setting_cmd()
         if cmd:

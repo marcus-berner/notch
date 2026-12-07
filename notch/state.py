@@ -54,6 +54,7 @@ class Data:
     mails: list = field(default_factory=list)      # reply alerts from mail.py, newest first
     brain_armed: bool = False                      # next dictation goes to the Brain inbox
     reminders: dict = field(default_factory=dict)  # Reminders card, from reminders.py (Dec 6)
+    later: dict = field(default_factory=dict)      # Later card, from later.py (Send later, Dec 6)
 
 
 class NotchState(QObject):

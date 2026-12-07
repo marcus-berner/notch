@@ -99,3 +99,22 @@ Designs picked from `design/handoffs-sound-options-dec4.html` (Handoffs A, folde
 - Everything saves in config.json (theme, pill_black, auto_hide, hide_after, faces, countdowns, cities). The tray menu still works and stays in step.
 - Spotify fix (Dec 6). The notch said Nothing playing while Spotify played. The shuffle check (UI Automation) froze on the media thread after Spotify was reopened, which froze the whole song reader. It now runs on its own helper thread, a frozen helper is dropped after 5 s. Spotify also renamed its button to "Disable Shuffle for <playlist>", which now reads as shuffle on.
 - Tests in tests/test_settings.py.
+
+## Added Dec 6 (confetti)
+- Confetti out of the notch plus a "3 billion tokens" banner for 5 s the first time the all time total passes 3B, then again at 4B, 5B and so on. The last one played is kept in %LOCALAPPDATA%/notch/confetti.json, so it never repeats. Tray, Preview states, Confetti plays it any time.
+
+## Added Dec 6, Send later
+Design B (Marcus picked it, page https://claude.ai/artifact/8C7wUwmxvrgBvLkQatZkcT).
+- Alt+Space, type `later` plus what Claude should do. Six time tiles show, In 1 hour, Tmrw morning (8 am), Tmrw after reset (9:05 am), Tmrw evening (7 pm), Next weekday (9 am), Type a time. Left Right picks, or click a tile. A typed time like `fri 3pm`, `dec 9 10:30 am` or `in 2 hours` lights Type a time and wins.
+- Send to row under the tiles. New chat first, then every open terminal from the notch list (yellow dot when busy). Up Down or Tab picks, or click.
+- Enter schedules it. The card flashes "Sends Mon 9:05 am, New chat".
+- Later card page, after Reminders. Waiting (soonest first) and Done. Hover a waiting row for edit, cancel or now. A Done row opens that chat in VS Code.
+- At the time the notch starts `scripts/later_run.py <id>` as its own process, so a notch restart never cuts a run. Anything missed while the laptop was off runs when the notch starts. A busy chat (working or waiting on a permission) is checked every minute and shows "waits for chat".
+- The run is `claude.exe -p` in the Marcus folder, like the morning recap, acceptEdits plus an allowed tools list (files, web, Gmail read and drafts, Granola read, Drive and Docs read). New chats on Opus, an existing chat uses `--resume <id>` and keeps its model. The block_deletes hook still applies.
+- When done, a blue "Later done" bubble, tap opens the chat. An email from his Gmail to himself, subject `Later, <title> [L-<id>]`.
+- Sending rule. The first run has no send tools (they are also on --disallowedTools). His own reply to that email, from his own Gmail address, is picked up by mail.py (IMAP IDLE) and runs the same chat again with his words. Only that reply run gets the Gmail send tools, for what his reply asks (how-i-work.md). Replies from anyone else, and the runner's own mails (@notch.local ids), are ignored.
+- Files. `notch/later.py` (times, queue, the Later QObject), `scripts/later_run.py` (the runner), the later line in `capture/controller.py` and `keys.py`, `draw_later_cap` and `draw_later` in ui.py, reply pickup in `mail.py`. Jobs are one json each in `%LOCALAPPDATA%\notch\later`, never deleted (cancel keeps the file), run logs in `later\logs`. Tests in `tests/test_later.py`.
+- Test runs can use the env `NOTCH_LATER_MODEL=claude-haiku-5-5`. Tested Dec 6 end to end, new chat run, email, and a reply run that resumed the same chat. Marcus tried it live Dec 6 11:44 pm (real Gmail reply, picked up in about 90 s), all worked.
+- A VS Code tab that is already open does not reload when a run adds to its chat. Close the tab, then open the chat again (Done row or bubble) to see the new turns.
+- Dec 7, the result email is now simple HTML. `md_to_html` in later_run.py turns headings, `-` and `1.` lists, bold, code, links and ``` blocks into HTML, `md_to_plain` cleans the plain text part. Test `test_result_email_markdown`.
+- Dec 7, the notch once went invisible right after a reply run (still running, nothing in the log, fixed by a restart). Cause not found. Ruled out, threads (all signal handlers run on the main thread, tested), drawing errors (every Later state drawn offscreen with no error), mirroring and permission asks. Two safety nets added in app.py. Every uncaught Python error, in Qt or a thread, now goes to notch.log (pythonw used to drop them). `check_alive` runs every 3 s and fixes a hidden, minimized, off screen, not topmost, faded or frozen window, logging "watchdog fixed ..." with what was wrong. If it happens again, that line names the cause.

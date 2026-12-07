@@ -3,8 +3,12 @@ Black song pill in the middle, terminal bubble to its right.
 Everything is painted by hand so the shapes can morph smoothly."""
 import ctypes
 import logging
+import json
 import math
+import os
+import random
 import time
+from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetricsF, QLinearGradient,
@@ -106,9 +110,9 @@ PILL = {"rest": (150, 36, 18), "open": (OPEN_W, OPEN_H_SONG, OPEN_PAD + ART_R),
         "hand": (OPEN_W, OPEN_H_EMPTY, OPEN_PAD + ART_R),
         "cover": (36, 36, 18), "talk": (340, 44, 22),
         "today": (OPEN_W, 0, OPEN_PAD + ART_R), "week": (OPEN_W, 0, OPEN_PAD + ART_R),
-        "rem": (320, 0, OPEN_PAD + ART_R), "set": (300, 0, OPEN_PAD + ART_R)}
-FACES = ("song", "hand", "rem", "today", "week")   # pages of the card, swipe or dots (rem added Dec 6)
-CARDS = ("open", "hand", "rem", "today", "week", "set")
+        "rem": (320, 0, OPEN_PAD + ART_R), "later": (320, 0, OPEN_PAD + ART_R), "set": (300, 0, OPEN_PAD + ART_R)}
+FACES = ("song", "hand", "rem", "later", "today", "week")   # pages of the card, swipe or dots (rem added Dec 6)
+CARDS = ("open", "hand", "rem", "later", "today", "week", "set")
 CLOSED = ("rest", "cover", "talk", "capdone", "dots", "alert", "mail")   # small pill shapes   # pill modes that are an open card
 REM_W, REM_ROW, REM_CAP = 320, 24, 22
 SET_W, SET_ROW, SET_TILE = 300, 28, 52    # Settings card, gear on the song card (Marcus Dec 6)     # Reminders card, next to Handoffs (Marcus Dec 6)
@@ -125,6 +129,9 @@ TOKENS_H = 40       # token strip under the terminal list (Marcus Dec 5)
 CD_ROW = 44         # one row of countdowns on the Today card (Marcus Dec 5)
 STATS_W, STATS_H = 400, 300   # token stats card, wide for the heatmap (Marcus Dec 5)
 CAP_W, CAP_ROW = 460, 30      # Brain capture card, Alt+Space (Marcus picked design 2 Card, Dec 5)
+LATER_TILE = 40               # Send later time tiles (design B, Dec 6)
+LATER_COL = QColor("#5E5CE6")   # Apple indigo, the Later badge and card colour
+LATER_W, LATER_ROW = 320, 26  # Later card page
 WEEK_H = 268                  # Where did my week go card, 4th face (Dec 5)
 INBOX_H = 222                 # Inbox swipe card, type inbox in the capture card (Dec 5)
 HEAT_COLS, HEAT_CELL, HEAT_GAP = 22, 12, 3   # about 5 months of square days, narrow card (Dec 5)
@@ -324,6 +331,7 @@ class NotchWindow(QWidget):
     act = Signal(str, str)       # start, journal, night, file, brain, mail (Dec 5)
     rem = Signal(str, object)    # tick, snooze or undo plus the reminder or task dict (Dec 6)
     setting = Signal(str, object)   # a change on the Settings card, app.py saves it (Dec 6)
+    later = Signal(str, str)     # edit, cancel, now or open plus a Send later job id (Dec 6)
 
     def __init__(self, state):
         super().__init__(None)
@@ -373,6 +381,8 @@ class NotchWindow(QWidget):
         self.cfg = {}                      # the notch settings, shared with app.py
         self.set_page = None               # settings sub page, cities, countdowns or cards
         self.screen_label = lambda: "Main"
+        self.confetti = []                 # falling pieces, each a dict (Dec 6)
+        self.party = None                  # (banner text, start time) while it plays
         self.startup_on = lambda: False
 
         self.timer = QTimer(self)
@@ -399,8 +409,110 @@ class NotchWindow(QWidget):
         return ([t for t in ts if t.status == "working"]
                 + [t for t in ts if t.status == "done" and not t.seen])
 
+    # ---- confetti at each new billion tokens (Marcus Dec 6) -------------
+    PARTY_FILE = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "notch" / "confetti.json"
+    PARTY_COLOURS = ("#FF453A", "#FF9F0A", "#FFD60A", "#30D158", "#64D2FF", "#0A84FF", "#BF5AF2", "#FF375F")
+
+    def check_party(self):
+        """Fires once per billion, from 3B up. The last one played is kept on disk."""
+        n = (self.state.d.tokens or {}).get("all") or 0
+        b = int(n // 1_000_000_000)
+        if b < 3:
+            return
+        try:
+            done = json.loads(self.PARTY_FILE.read_text("utf-8")).get("b", 2)
+        except Exception:
+            done = 2
+        if b <= done:
+            return
+        try:
+            self.PARTY_FILE.parent.mkdir(parents=True, exist_ok=True)
+            self.PARTY_FILE.write_text(json.dumps({"b": b, "at": time.time()}), "utf-8")
+        except OSError:
+            log.exception("confetti file")
+        self.celebrate(b)
+
+    def celebrate(self, b=3):
+        """Two bursts of confetti out of the notch, plus a banner for 5 s."""
+        now = time.monotonic()
+        self.party = (f"{b} billion tokens", now)
+        self.last_near = now                  # bring the notch back if it was hidden
+        cx = WIN_W / 2
+        for side in (-1, 1):
+            for _ in range(90):
+                ang = math.radians(random.uniform(15, 80))
+                sp = random.uniform(260, 620)
+                self.confetti.append({
+                    "x": cx + side * random.uniform(40, 120), "y": TOP + 30,
+                    "vx": side * math.cos(ang) * sp, "vy": math.sin(ang) * sp * 0.35 - random.uniform(40, 160),
+                    "a": random.uniform(0, 360), "va": random.uniform(-540, 540),
+                    "w": random.uniform(5, 9), "h": random.uniform(3, 5),
+                    "c": QColor(random.choice(self.PARTY_COLOURS)), "round": random.random() < 0.25,
+                    "wob": random.uniform(0, 6.28), "born": now + random.uniform(0, 0.25)})
+        self.timer.start(16)
+
+    def step_party(self, dt, now):
+        if not self.confetti and not self.party:
+            return False
+        keep = []
+        for c in self.confetti:
+            if now < c["born"]:
+                keep.append(c)
+                continue
+            c["vy"] += 520 * dt                       # gravity
+            c["vx"] *= (1 - 1.6 * dt)                 # air drag
+            c["vy"] = min(c["vy"], 210)               # flutter, not drop
+            c["x"] += (c["vx"] + 30 * math.sin(now * 5 + c["wob"])) * dt
+            c["y"] += c["vy"] * dt
+            c["a"] += c["va"] * dt
+            if c["y"] < WIN_H + 20 and now - c["born"] < 6:
+                keep.append(c)
+        self.confetti = keep
+        if self.party and now - self.party[1] > 5.0:
+            self.party = None
+        return True
+
+    def draw_party(self, p):
+        now = time.monotonic()
+        p.save()
+        p.setPen(Qt.NoPen)
+        for c in self.confetti:
+            if now < c["born"]:
+                continue
+            fade = max(0.0, min(1.0, (WIN_H + 10 - c["y"]) / 80, (6 - (now - c["born"])) / 1.0))
+            p.save()
+            p.translate(c["x"], c["y"])
+            p.rotate(c["a"])
+            col = QColor(c["c"])
+            col.setAlphaF(fade)
+            p.setBrush(col)
+            squash = abs(math.cos(math.radians(c["a"] * 1.7)))   # paper turning over
+            if c["round"]:
+                p.drawEllipse(QRectF(-3, -3 * squash - 0.5, 6, 6 * squash + 1))
+            else:
+                p.drawRect(QRectF(-c["w"] / 2, -c["h"] / 2 * squash - 0.5, c["w"], c["h"] * squash + 1))
+            p.restore()
+        if self.party:
+            age = now - self.party[1]
+            k = min(1.0, age / 0.35, max(0.0, (5.0 - age) / 0.5))
+            e = 1 - (1 - k) ** 3
+            f = font(15, QFont.Bold)
+            text = self.party[0]
+            tw = QFontMetricsF(f).horizontalAdvance(text) + 36
+            pr, _, _ = self.rects()
+            r = QRectF(WIN_W / 2 - tw / 2, pr.bottom() + 12 - (1 - e) * 14, tw, 34)
+            p.setOpacity(e)
+            p.setBrush(QColor("#000000"))
+            p.setPen(QPen(QColor(255, 214, 10, 200), 1.5))
+            p.drawRoundedRect(r, 17, 17)
+            p.setFont(f)
+            p.setPen(YELLOW)
+            p.drawText(r, Qt.AlignCenter, text)
+        p.restore()
+
     def relayout(self):
         d = self.state.d
+        self.check_party()
         needs = self.state.needs()
         dots = self.bubble_dots()
         has_bubble = bool(dots or needs or d.session_pct is not None)
@@ -432,7 +544,7 @@ class NotchWindow(QWidget):
             self.bub_on.t = 0.0
             self.timer.start(16)
             return
-        card = {"hand": "hand", "rem": "rem", "today": "today", "week": "week",
+        card = {"hand": "hand", "rem": "rem", "later": "later", "today": "today", "week": "week",
                 "set": "set"}.get(self.face, "open")
         if d.asks and not d.dictating:
             pm = card if self.hover == "pill" else "rest"
@@ -471,6 +583,8 @@ class NotchWindow(QWidget):
             h = WEEK_H
         if pm == "rem":
             h = self.rem_layout()[0]
+        if pm == "later":
+            h = self.later_layout()[0]
         if pm == "set":
             h = self.set_h()
         if pm == "talk":
@@ -512,6 +626,8 @@ class NotchWindow(QWidget):
         m = self.state.d.mails
         if not m:
             return ""
+        if m[0].get("later"):              # a Send later run finished (Dec 6)
+            return m[0]["later"] + (f"  +{len(m) - 1}" if len(m) > 1 else "")
         who = (m[0].get("who") or "Someone").split()[0]
         return f"{who} replied" + (f"  +{len(m) - 1}" if len(m) > 1 else "")
 
@@ -630,12 +746,15 @@ class NotchWindow(QWidget):
         if talking:
             self.ticker_x += dt * 40
         rolling = self.roll_odo(dt)
+        partying = self.step_party(dt, now)
+        if partying:
+            self.last_near = now
         self.update()
         idle = not (self.pill.busy() or self.bub.busy() or self.bub_on.busy()
                     or self.shown.busy())
         flashing = (time.monotonic() - self.flash[1] < 1.8 or self.undo_active()
                     or bool(self.state.d.sound.get("busy")))
-        if idle and not talking and not alert and not flashing and not rolling and not capping and self.hover is None:
+        if idle and not talking and not alert and not flashing and not rolling and not partying and not capping and self.hover is None:
             self.timer.start(120)   # slow poll for hover, saves battery
         elif self.timer.interval() != 16:
             self.timer.start(16)
@@ -716,6 +835,16 @@ class NotchWindow(QWidget):
                     return
             return
         if self.cap and self.cap.active:
+            for key, r in getattr(self, "later_btns", {}).items():
+                if r.contains(e.position()):          # a time tile or a chat (Send later)
+                    kind, i = key.split(":")
+                    if kind == "t" and not self.cap.later_info()["typed"] and int(i) < 5:
+                        self.cap.later_pick = int(i)
+                    elif kind == "c":
+                        self.cap.later_chat = int(i)
+                    self.cap.error = ""
+                    self.relayout()
+                    return
             for i, r in self.cap_buttons.items():
                 if r.contains(e.position()):
                     self.act.emit("caprow", str(i))
@@ -811,6 +940,9 @@ class NotchWindow(QWidget):
                 line = self.rem_items[i]["line"]
                 self.rem_open = None if self.rem_open == line else line
                 self.relayout()
+        elif name.startswith(("ledit:", "lcancel:", "lnow:", "lopen:")):    # Later card (Dec 6)
+            kind, jid = name.split(":", 1)
+            self.later.emit(kind[1:], jid)
         elif name == "rundo":
             self.rem.emit("undo", {})
             self.rem_flash = None
@@ -901,6 +1033,8 @@ class NotchWindow(QWidget):
             if self.bub.mode in ("alert", "ask", "mail"):
                 self.draw_glow(p, br, self.bub.r.v, BLUE if self.bub.mode == "mail" else RED)
             self.draw_piece(p, self.bub, br, on, self.draw_bubble)
+        if self.confetti or self.party:
+            self.draw_party(p)
         p.end()
 
     def theme_of(self, mode):
@@ -978,6 +1112,9 @@ class NotchWindow(QWidget):
         elif mode == "rem":
             self.draw_rem(p, r)
             self.draw_foot(p, r, "rem")
+        elif mode == "later":
+            self.draw_later(p, r)
+            self.draw_foot(p, r, "later")
         elif mode == "today":
             self.draw_today(p, r)
             self.draw_foot(p, r, "today")
@@ -1401,6 +1538,107 @@ class NotchWindow(QWidget):
             p.setFont(font(12))
             p.setPen(WHITE if hov else (SECONDARY if item.get("done") else MUTED))
             self.text(p, QRectF(x + P + 15, ry, W - P * 2 - 15 - right, REM_ROW), item["what"])
+
+    # -- Later card (Send later, design B, Marcus Dec 6). Waiting and Done.
+    def later_layout(self):
+        """Height and rows, (kind, job or caption, y offset)."""
+        data = self.state.d.later or {}
+        wait, done = data.get("waiting") or [], data.get("done") or []
+        rows, y = [], OPEN_PAD + 30
+        if not wait and not done:
+            rows.append(("empty", "Nothing waiting. Alt+Space, type later", y))
+            y += 34
+        for cap, js in (("Waiting", wait[:5]), ("Done", done[:4])):
+            if not js:
+                continue
+            y += 4
+            rows.append(("cap", cap, y))
+            y += REM_CAP
+            for j in js:
+                rows.append(("row", j, y))
+                y += LATER_ROW
+        return y + 6 + FOOT + 12, rows
+
+    def draw_later(self, p, r):
+        """Hover a waiting row for edit, cancel or run now. Done rows open the chat."""
+        from datetime import datetime
+        from .later import fmt_when
+        self.buttons, self.slider = {}, None
+        data = self.state.d.later or {}
+        x, y, W, P = r.x(), r.y(), LATER_W, OPEN_PAD
+        m = QPointF(self.mapFromGlobal(QCursor.pos()))
+        p.setPen(WHITE)
+        p.setFont(font(14, QFont.Bold))
+        p.drawText(QRectF(x + P, y + P - 4, 140, 22), Qt.AlignVCenter, "Later")
+        if data.get("count"):
+            self.badge(p, x + W - P, y + P + 7, str(data["count"]))
+        now = datetime.now()
+        pulse = 0.5 + 0.5 * math.sin((time.monotonic() - self.t0) * 4)
+        for kind, item, oy in self.later_layout()[1]:
+            ry = y + oy
+            if ry + 18 > r.bottom() - FOOT:
+                break
+            if kind == "empty":
+                p.setPen(MUTED)
+                p.setFont(font(12))
+                p.drawText(QRectF(x + P, ry, W - P * 2, 28), Qt.AlignVCenter, item)
+                continue
+            if kind == "cap":
+                self.caption(p, QRectF(x + P, ry + 2, 160, 16), item.upper())
+                continue
+            j, st = item, item.get("status")
+            rect = QRectF(x + P - 6, ry, W - P * 2 + 12, LATER_ROW)
+            hov = rect.contains(m)
+            if hov:
+                p.setPen(Qt.NoPen)
+                p.setBrush(FILL)
+                p.drawRoundedRect(rect.adjusted(0, 1, 0, -1), 8, 8)
+            col = {"waiting": LATER_COL, "busy": YELLOW, "done": GREEN, "failed": RED}.get(st, BLUE)
+            c = QColor(col)
+            if st in ("starting", "running", "replying"):
+                c.setAlphaF(0.35 + 0.65 * pulse)
+            p.setPen(Qt.NoPen)
+            p.setBrush(c)
+            p.drawEllipse(QRectF(x + P + 2, ry + LATER_ROW / 2 - 3, 6, 6))
+            p.setFont(font(11))
+            fm = QFontMetricsF(p.font())
+            done = st in ("done", "failed")
+            if done and j.get("session"):
+                self.buttons[f"lopen:{j['id']}"] = rect      # the whole Done row opens the chat
+            if hov:
+                acts = ([("open chat", f"lopen:{j['id']}")] if done and j.get("session") else
+                        [("edit", f"ledit:{j['id']}"), ("cancel", f"lcancel:{j['id']}"), ("now", f"lnow:{j['id']}")]
+                        if st == "waiting" else [("cancel", f"lcancel:{j['id']}")] if st == "busy" else [])
+                ax = x + W - P
+                for label, key in reversed(acts):
+                    aw = fm.horizontalAdvance(label)
+                    ar = QRectF(ax - aw - 4, ry, aw + 8, LATER_ROW)
+                    if not done:
+                        self.buttons[key] = ar
+                    on = ar.contains(m) or done
+                    p.setPen((RED if label == "cancel" else BLUE) if on else MUTED)
+                    p.drawText(QRectF(ax - aw, ry, aw + 2, LATER_ROW), Qt.AlignVCenter, label)
+                    ax -= aw + 12
+                right = x + W - P - ax + 4
+            else:
+                if st == "busy":
+                    side = "waits for chat"
+                elif st in ("starting", "running", "replying"):
+                    side = "running"
+                elif done:
+                    fin = j.get("finished") or j["when"]
+                    side = ("failed " if st == "failed" else "") + fmt_when(datetime.fromisoformat(fin), now)
+                else:
+                    side = fmt_when(datetime.fromisoformat(j["when"]), now)
+                lw = fm.horizontalAdvance(side)
+                p.setPen(RED if st == "failed" else SECONDARY)
+                p.drawText(QRectF(x + W - P - lw, ry, lw + 2, LATER_ROW), Qt.AlignVCenter, side)
+                right = lw + 8
+            p.setFont(font(12))
+            p.setPen(WHITE if hov else MUTED)
+            name = j.get("chat_name") or ""
+            label = j["title"] + (f"  ·  {name}" if name and name != "New chat" and not hov else "")
+            self.text(p, QRectF(x + P + 15, ry, W - P * 2 - 15 - right, LATER_ROW), label)
 
     def badge(self, p, x, cy, s, left=False):
         """Small grey count pill. Right aligned at x unless left is set."""
@@ -2134,7 +2372,7 @@ class NotchWindow(QWidget):
             p.setFont(font(12, QFont.Bold))
             p.drawText(ar, Qt.AlignVCenter, "+  Add countdown")
         elif page == "cards":
-            names = {"hand": "Handoffs", "rem": "Reminders", "today": "Today", "week": "Week"}
+            names = {"hand": "Handoffs", "rem": "Reminders", "later": "Later", "today": "Today", "week": "Week"}
             on = self.faces()
             for i, f in enumerate(FACES[1:]):
                 rr = QRectF(x + P, ry + i * SET_ROW, W - P * 2, SET_ROW)
@@ -2239,6 +2477,8 @@ class NotchWindow(QWidget):
 
     def cap_h(self):
         c, P = self.cap, OPEN_PAD
+        if c.is_later():          # Send later line, time tiles and the chat row (Dec 6)
+            return P + 26 + 12 + 2 * LATER_TILE + 6 + 12 + 16 + 4 + 26 + 12 + 16 + P - 2
         h = P + 26
         if self.cap_chips():
             h += 10 + 22
@@ -2254,6 +2494,9 @@ class NotchWindow(QWidget):
         c = self.cap
         x, y, W, P = r.x(), r.y(), r.width(), OPEN_PAD
         self.cap_buttons = {}
+        self.later_btns = {}
+        if c.is_later():
+            return self.draw_later_cap(p, r)
         tx, ty = x + P, y + P
         right = x + W - P
 
@@ -2373,6 +2616,104 @@ class NotchWindow(QWidget):
             return
         p.setPen(RED if c.error else SECONDARY)
         self.text(p, QRectF(x + P, cy, W - P * 2, 16), c.hint())
+
+    def draw_later_cap(self, p, r):
+        """Send later line (design B, Marcus Dec 6). The message, 6 time tiles
+        (Left Right picks, a typed time lights Type a time), the chat row (Up Down)."""
+        c = self.cap
+        info = c.later_info()
+        x, y, W, P = r.x(), r.y(), r.width(), OPEN_PAD
+        tx, ty, right = x + P, y + P, x + W - P
+        m = QPointF(self.mapFromGlobal(QCursor.pos()))
+        # line 1, Later badge then the words with a blinking caret
+        p.setFont(font(12, QFont.Bold))
+        bw = QFontMetricsF(p.font()).horizontalAdvance("Later") + 20
+        badge = QRectF(tx, ty + 2, bw, 22)
+        p.setPen(Qt.NoPen)
+        p.setBrush(LATER_COL)
+        p.drawRoundedRect(badge, 11, 11)
+        p.setPen(PURE_W)
+        p.drawText(badge, Qt.AlignCenter, "Later")
+        tx += bw + 10
+        lead = len(c.text) - len(c.text.lstrip()) + 5
+        text = c.text[lead:].lstrip()
+        cur = max(0, c.cursor - (len(c.text) - len(text)))
+        p.setFont(font(17, QFont.Bold))
+        fm = QFontMetricsF(p.font())
+        avail = right - tx - 4
+        if not text:
+            p.setPen(GREY)
+            p.drawText(QRectF(tx + 6, ty, avail, 26), Qt.AlignVCenter, "What should Claude do?")
+            caret_x = tx - 1
+        else:
+            start = 0
+            while start < cur and fm.horizontalAdvance(text[start:]) > avail:
+                start += 1
+            p.setPen(WHITE)
+            p.drawText(QRectF(tx, ty, avail + 40, 26), Qt.AlignVCenter,
+                       fm.elidedText(text[start:], Qt.ElideRight, avail))
+            caret_x = tx + fm.horizontalAdvance(text[start:cur])
+        if (time.monotonic() - self.t0) % 1.0 < 0.6:
+            p.fillRect(QRectF(caret_x + 1, ty + 4, 2, 19), BLUE)
+        cy = ty + 26 + 12
+
+        # time tiles, 3 across, 2 down
+        from .later import PICKS
+        tw = (W - P * 2 - 12) / 3
+        for i, label in enumerate(PICKS):
+            tr = QRectF(x + P + (i % 3) * (tw + 6), cy + (i // 3) * (LATER_TILE + 6), tw, LATER_TILE)
+            on = i == info["pick"]
+            self.later_btns[f"t:{i}"] = tr
+            p.setPen(Qt.NoPen)
+            p.setBrush(BLUE if on else (tint(30) if tr.contains(m) else FILL))
+            p.drawPath(squircle(tr, 10))
+            p.setFont(font(12, QFont.Bold))
+            p.setPen(PURE_W if on else WHITE)
+            p.drawText(QRectF(tr.x() + 10, tr.y() + 4, tr.width() - 16, 18), Qt.AlignVCenter, label)
+            p.setFont(font(11))
+            p.setPen(QColor(255, 255, 255, 210) if on else SECONDARY)
+            sub = info["labels"][i] or "fri 3pm, in 2 hours"
+            self.text(p, QRectF(tr.x() + 10, tr.y() + 21, tr.width() - 16, 16), sub)
+        cy += 2 * LATER_TILE + 6 + 12
+
+        # chat row, New chat or any open terminal
+        self.caption(p, QRectF(x + P, cy, 200, 16), "SEND TO")
+        cy += 16 + 4
+        cx = x + P
+        p.setFont(font(12))
+        fm = QFontMetricsF(p.font())
+        for i, (sid, name, st) in enumerate(info["chats"]):
+            label = fm.elidedText(name, Qt.ElideRight, 120)
+            w = fm.horizontalAdvance(label) + 22 + (10 if st in ("working", "needs") else 0)
+            if cx + w > right:
+                break
+            cr = QRectF(cx, cy, w, 26)
+            on = i == info["chat"]
+            self.later_btns[f"c:{i}"] = cr
+            p.setPen(Qt.NoPen)
+            p.setBrush(BLUE if on else (tint(30) if cr.contains(m) else FILL))
+            p.drawRoundedRect(cr, 13, 13)
+            lx = cx + 11
+            if st in ("working", "needs"):          # busy now, it waits till free
+                p.setBrush(YELLOW)
+                p.drawEllipse(QPointF(lx + 3, cy + 13), 3, 3)
+                lx += 10
+            p.setPen(PURE_W if on else MUTED)
+            p.drawText(QRectF(lx, cy, w, 26), Qt.AlignVCenter, label)
+            cx += w + 6
+        cy += 26 + 12
+
+        # hint
+        p.setFont(font(12))
+        if c.error:
+            p.setPen(RED)
+            self.text(p, QRectF(x + P, cy, W - P * 2, 16), c.error)
+            return
+        p.setPen(SECONDARY)
+        verb = "Enter saves the change for " if c.editing else "Enter schedules for "
+        hint = (verb + info["when_text"]) if info["when"] else "Type a time, like fri 3pm"
+        hint += " · Left Right picks · Up Down chat" if not info["typed"] else " · typed time"
+        self.text(p, QRectF(x + P, cy, W - P * 2, 16), hint)
 
     def draw_inbox(self, p, r, it, live=True):
         """Inbox swipe card. One email, keys along the bottom. The header stays

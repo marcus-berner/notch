@@ -86,12 +86,48 @@ def decode(h):
         return h or ""
 
 
+LATER_TAG = re.compile(r"\[L-([0-9a-f]{8})\]")
+
+
+def reply_text(m, uid):
+    """The new words of a reply, the quoted email below them cut off."""
+    try:
+        _, msg = m.uid("fetch", uid, "(BODY.PEEK[])")
+        e = email.message_from_bytes(msg[0][1])
+        body = ""
+        for part in e.walk():
+            if part.get_content_type() == "text/plain" and not part.get_filename():
+                body = part.get_payload(decode=True).decode(part.get_content_charset() or "utf-8", "replace")
+                break
+        if not body:
+            for part in e.walk():
+                if part.get_content_type() == "text/html":
+                    html = part.get_payload(decode=True).decode(part.get_content_charset() or "utf-8", "replace")
+                    html = re.split(r'(?i)<div class="gmail_quote|<blockquote|<hr|id="divRplyFwdMsg"|id="appendonsend"', html)[0]
+                    body = re.sub(r"<br\s*/?>|</p>|</div>", "\n", html, flags=re.I)
+                    body = re.sub(r"<[^>]+>", "", body)
+                    break
+        keep = []
+        for line in body.splitlines():
+            s = line.strip()
+            if (s.startswith(">") or re.match(r"^On .+ wrote:$", s) or s.startswith("-----Original")
+                    or s.startswith("________________") or re.match(r"^From: ", s)):
+                break
+            keep.append(line)
+        return "\n".join(keep).strip()[:4000]
+    except Exception as ex:
+        log.warning("later reply body: %s", ex)
+        return ""
+
+
 class Mail(QObject):
     changed = Signal(list)     # alerts, newest first, dicts who, subject, msgid
+    later_reply = Signal(dict)  # his reply on a Send later email, id, msgid, text (Dec 6)
 
     def __init__(self):
         super().__init__()
         self.alerts = []
+        self.later_replies = []
         try:
             self.seen = set(json.loads(SEEN.read_text("utf-8")))
         except Exception:
@@ -183,8 +219,17 @@ class Mail(QObject):
                 name, addr = email.utils.parseaddr(decode(h.get("From")))
                 low_name, low_addr = name.lower(), addr.lower()
                 if low_addr == me:
+                    subj = decode(h.get("Subject"))
+                    later = LATER_TAG.search(subj)
+                    mid = (h.get("Message-ID") or "").strip()
+                    if later and subj.lower().startswith("re:") and not mid.endswith("@notch.local>"):
+                        # his own reply on a Send later email runs that chat again (Dec 6).
+                        # Only his own address gets here, the runner's mails are skipped
+                        self.later_replies.append({"id": later.group(1), "msgid": mid,
+                                                   "text": reply_text(m, uid)})
+                        continue
                     # a mail to yourself titled "notch test..." tests the alert
-                    hit = decode(h.get("Subject")).lower().startswith("notch test")
+                    hit = subj.lower().startswith("notch test")
                 else:
                     hit = next((n for n in names if matches(n, low_name, low_addr)), None)
                 if hit:
@@ -199,6 +244,8 @@ class Mail(QObject):
                 m.logout()
             except Exception:
                 pass
+        while self.later_replies:
+            self.later_reply.emit(self.later_replies.pop(0))
         if new:
             log.info("reply alert %d", len(new))
             self.alerts = new[::-1] + self.alerts
