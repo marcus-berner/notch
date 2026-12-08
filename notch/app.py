@@ -213,10 +213,9 @@ class App:
         # Mic mute key, Ctrl+Alt+M mutes the default mic for every app (Dec 8)
         self.mic = MicMute()
         self.mic.changed.connect(lambda m: self.state.update(mic_muted=m))
-        self.mic.poll()
-        self.mic_timer = QTimer()                   # catches a mute from Windows or a keyboard key
-        self.mic_timer.timeout.connect(self.mic.poll)
-        self.mic_timer.start(3000)
+        self.mic.toggled.connect(self.mic_toggled)
+        self.mic.start()                            # own thread, checks every 3 s and catches a mute from Windows too
+        self.qt.aboutToQuit.connect(self.mic.stop)
         self.dict.blocked = lambda: bool(self.state.d.mic_muted)
         self.dict.refused.connect(self.win.mic_refused)
         combo = hotkey_combo(self.cap.cfg, self.cap.cfg.get("hotkey", "alt+space"))
@@ -554,7 +553,9 @@ class App:
 
     # ---- mic mute key and Shelf (Dec 8) ------------------------------------------
     def toggle_mic(self):
-        new = self.mic.toggle()
+        self.mic.toggle()                           # answer comes back on mic.toggled
+
+    def mic_toggled(self, new):
         if new is None:
             self.win.show_toast("No microphone found", "warn")
         else:

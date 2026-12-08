@@ -13,9 +13,12 @@ muted. Unmuting by itself could put his voice into a call he muted on purpose.
 """
 from __future__ import annotations
 
+import gc
 import logging
+import queue
+import threading
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 
 from .capture.hotkey import parse_combo
 
@@ -57,22 +60,66 @@ def pretty(combo: str) -> str:
 
 
 class MicMute(QObject):
+    """All Windows audio (COM) work runs on one thread of its own. Python used
+    to clean up leftover audio objects on whatever thread was busy (Alt+Space
+    search, dictation), and releasing them there crashed the notch (Dec 8).
+    Now they are made, used and freed on this thread only."""
     changed = Signal(bool)       # True while muted
+    toggled = Signal(object)     # new state after the key, None when there is no mic
+    _done = Signal(str, object)  # mic thread to the Qt thread, so the UI is only touched there
 
-    def __init__(self):
+    def __init__(self, every: float = 3.0):
         super().__init__()
+        self._done.connect(self._deliver, Qt.QueuedConnection)
         self.muted = None
+        self.every = every
+        self._q = queue.Queue()
+        self._t = threading.Thread(target=self._run, daemon=True, name="micmute")
+
+    def start(self):
+        self._q.put("poll")               # first read right away
+        self._t.start()
+
+    def stop(self):
+        self._q.put("stop")
+
+    def poll(self):
+        self._q.put("poll")
+
+    def toggle(self):
+        """Asks the mic thread to flip it, the answer comes on toggled."""
+        self._q.put("toggle")
+
+    def _run(self):
+        import comtypes
+        try:
+            comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+        except OSError:
+            pass
+        while True:
+            try:
+                cmd = self._q.get(timeout=self.every)
+            except queue.Empty:
+                cmd = "poll"
+            if cmd == "stop":
+                break
+            if cmd == "toggle":
+                self._done.emit("toggled", self._toggle())
+            else:
+                m = self.read()
+                if m is not None and m != self.muted:
+                    self.muted = m
+                    self._done.emit("changed", m)
+            gc.collect()                  # free leftover audio objects here, on this thread
+
+    def _deliver(self, kind, value):
+        (self.toggled if kind == "toggled" else self.changed).emit(value)
 
     def _volumes(self):
         """Endpoint volume of each default mic, the apps one and the calls one."""
         import comtypes
-        from ctypes import POINTER, cast
         from pycaw.constants import CLSID_MMDeviceEnumerator, EDataFlow, ERole
         from pycaw.pycaw import IAudioEndpointVolume, IMMDeviceEnumerator
-        try:
-            comtypes.CoInitialize()
-        except OSError:
-            pass                          # already set up on this thread
         en = comtypes.CoCreateInstance(CLSID_MMDeviceEnumerator, IMMDeviceEnumerator,
                                        comtypes.CLSCTX_INPROC_SERVER)
         out, ids = [], set()
@@ -86,7 +133,9 @@ class MicMute(QObject):
                 continue
             ids.add(did)
             it = dev.Activate(IAudioEndpointVolume._iid_, comtypes.CLSCTX_ALL, None)
-            out.append(cast(it, POINTER(IAudioEndpointVolume)))
+            # QueryInterface, not ctypes cast. cast skips AddRef, so the pointer was
+            # released twice when Python cleaned up and the notch crashed (Dec 8)
+            out.append(it.QueryInterface(IAudioEndpointVolume))
         return out
 
     def read(self):
@@ -98,16 +147,9 @@ class MicMute(QObject):
             log.exception("mic read")
             return None
 
-    def poll(self):
-        """Picks up a mute from Windows settings or a keyboard mic key too."""
-        m = self.read()
-        if m is not None and m != self.muted:
-            self.muted = m
-            self.changed.emit(m)
-
-    def toggle(self):
+    def _toggle(self):
         """Mute both, or unmute both when either is muted. Returns the new
-        state, None when there is no mic."""
+        state, None when there is no mic. Mic thread only."""
         try:
             vols = self._volumes()
             if not vols:
