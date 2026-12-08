@@ -29,6 +29,7 @@ from .mail import Mail
 from .media import Media, Volume
 from .state import City, NotchState, Terminal, Track, load_sample
 from .weather import Weather, find_city
+from . import areas as area_cfg
 from . import ui
 from .ui import NotchWindow, squircle
 
@@ -79,6 +80,16 @@ def set_startup(on: bool):
         STARTUP.unlink()
 
 
+def run_setup():
+    """scripts/setup.py in its own console window, it asks a few plain questions."""
+    py = ROOT / ".venv" / "Scripts" / "python.exe"
+    cmd = [str(py if py.exists() else "python"), str(ROOT / "scripts" / "setup.py")]
+    try:
+        subprocess.Popen(cmd, cwd=str(ROOT), creationflags=0x00000010)   # new console
+    except Exception:
+        log.exception("run setup")
+
+
 def windows_light():
     """True when Windows apps are set to light mode."""
     try:
@@ -103,6 +114,17 @@ def tray_icon():
     p.drawEllipse(QRectF(44, 28, 8, 8))
     p.end()
     return QIcon(pm)
+
+
+def open_outlook():
+    """New Outlook (olk.exe), the app he reads Gmail and UofT mail in. Falls back
+    to classic Outlook if the new one will not start (Marcus Dec 7)."""
+    try:
+        subprocess.Popen(["explorer.exe",
+                          r"shell:AppsFolder\Microsoft.OutlookForWindows_8wekyb3d8bbwe!Microsoft.OutlookforWindows"])
+    except Exception:
+        log.exception("open outlook")
+        os.startfile("outlook.exe")
 
 
 class App:
@@ -167,7 +189,8 @@ class App:
         self.inbox.changed.connect(self.win.relayout)
         self.win.inbox, self.win.keys = self.inbox, self.keys
         # Where did my week go, 4th card face (Dec 5)
-        self.week = Week({a: s.get("words", []) for a, s in self.cap.cfg["areas"].items()})
+        self.week = Week(area_cfg.area_words(self.cap.cfg),
+                         area_cfg.title_rules(self.cap.cfg))   # both from capture_config.json (Dec 8)
         self.week.changed.connect(lambda w: self.state.update(week=w))
         self.state.update(week=self.week.summary())
         self.qt.aboutToQuit.connect(self.week.flush)
@@ -200,7 +223,17 @@ class App:
         self.mirror_timer = QTimer()
         self.mirror_timer.timeout.connect(self.check_mirror)
         self.mirror_timer.start(3000)
+        self.beat_timer = QTimer()                  # freeze guard heartbeat (Dec 8)
+        self.beat_timer.timeout.connect(self.heartbeat)
+        self.beat_timer.start(2000)
+        self.heartbeat()
         self.build_tray()
+        if not area_cfg.has_config():         # fresh install, no setup yet (Dec 8)
+            log.warning("no capture_config.json, running on the example until setup")
+            QTimer.singleShot(1500, lambda: self.tray.showMessage(
+                "Notch needs a quick setup",
+                "Right-click this icon and pick Run setup, or run  python scripts\\setup.py  in the notch folder.",
+                QSystemTrayIcon.Information, 15000))
         self.qt.screenAdded.connect(lambda _: (self.place(), self.build_menu()))
         self.qt.screenRemoved.connect(lambda _: (self.place(), self.build_menu()))
         self.qt.primaryScreenChanged.connect(lambda _: (self.place(), self.build_menu()))
@@ -268,6 +301,8 @@ class App:
         pa.triggered.connect(self.set_paste)
         m.addAction(pa)
 
+        if not area_cfg.has_config():          # only before setup, Marcus's menu stays the same
+            m.addAction("Run setup (notes folder and areas)").triggered.connect(run_setup)
         st = QAction("Start with Windows", m, checkable=True)
         st.setChecked(STARTUP.exists())
         st.triggered.connect(set_startup)
@@ -279,7 +314,7 @@ class App:
 
     # ---- previews (step 1 only) -----------------------------------------
     def preview_needs(self):
-        ts = list(self.state.d.terminals) or [Terminal("demo", "Pega", "", "working")]
+        ts = list(self.state.d.terminals) or [Terminal("demo", "Claude", "", "working")]
         ts[0] = Terminal(ts[0].id, ts[0].area, "Permission to edit a file", "needs")
         self.state.update(terminals=ts)
 
@@ -343,9 +378,15 @@ class App:
                 self.keys.close_card()
             elif kind == "mail":
                 a = next((x for x in self.mail.alerts if x["msgid"] == arg), {})
-                os.startfile(a.get("url") or "https://mail.google.com/mail/u/0/#search/rfc822msgid%3A"
-                             + urllib.parse.quote(arg))
+                if a.get("later") and a.get("url"):      # Send later, opens that chat in VS Code
+                    os.startfile(a["url"])
+                else:                                     # a reply, opens the Outlook app (Marcus Dec 7)
+                    open_outlook()
                 self.mail.dismiss(arg)
+            elif kind == "maildismiss":
+                self.mail.dismiss(arg)
+            elif kind == "compact":
+                self.compact_chat(arg)
         except Exception:
             log.exception("act %s", kind)
 
@@ -360,6 +401,27 @@ class App:
             log.info("jump to chat %s", sid)
         except Exception:
             log.exception("jump to chat")
+
+    def compact_chat(self, sid):
+        """Compact button on a red row (Marcus Dec 7, jump and paste). The Claude
+        link ignores a prompt for a chat that is already open, so jump to the chat,
+        then paste /compact into its box. He presses Enter. Pastes only when VS Code
+        is in front, else /compact stays on the clipboard for him."""
+        cb = self.qt.clipboard()
+        old = cb.text()
+        cb.setText("/compact")
+        self.jump_to_chat(sid)
+
+        def paste():
+            from .dictation import foreground_app
+            app = foreground_app()
+            if app != "code.exe":
+                log.info("compact %s, %s in front, left on clipboard", sid, app or "nothing")
+                return
+            self.send_paste()
+            log.info("compact %s pasted", sid)
+            QTimer.singleShot(1500, lambda: cb.text() == "/compact" and cb.setText(old))
+        QTimer.singleShot(900, paste)
 
     def answer_first(self, choice):
         asks = self.state.d.asks
@@ -385,6 +447,24 @@ class App:
             self.win.setVisible(not mirrored)
         if not mirrored:
             self.check_alive()
+
+    def heartbeat(self):
+        """Freeze guard (Dec 8). The notch froze twice with the app still
+        running (Dec 7, and Dec 8 right after a 392 word dictation), so the
+        crash watcher never saw it. Every 2 s the main thread touches
+        .notch.beat. If it goes quiet for 20 s, faulthandler writes every
+        thread's stack to crash.log (names the cause), and run.pyw restarts
+        the notch at 30 s."""
+        try:
+            import faulthandler
+            import time
+            beat = Path(__file__).resolve().parent.parent / ".notch.beat"
+            beat.write_text(str(time.time()))
+            f = getattr(sys.modules.get("__main__"), "_CRASH", None)
+            if f is not None:
+                faulthandler.dump_traceback_later(20, file=f)   # re-arming cancels the last one
+        except Exception:
+            log.exception("heartbeat")
 
     def check_alive(self):
         """Watchdog (Dec 7). The notch once went invisible after a Send later

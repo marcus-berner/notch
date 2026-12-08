@@ -10,6 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from .state import Terminal
+from .tokens import claude_dirs
 
 log = logging.getLogger("notch")
 DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "notch"
@@ -42,9 +43,13 @@ class Claude(QObject):
         this is the main source. Writes session.json like the hook does."""
         wait = USAGE_EVERY
         while True:
+            cred = next((d / ".credentials.json" for d in claude_dirs()
+                         if (d / ".credentials.json").exists()), None)
+            if cred is None:             # no Claude Code login on this PC, nothing to ask (Dec 8)
+                time.sleep(USAGE_MAX_WAIT)
+                continue
             try:
-                o = json.loads((Path.home() / ".claude" / ".credentials.json")
-                               .read_text("utf-8")).get("claudeAiOauth", {})
+                o = json.loads(cred.read_text("utf-8")).get("claudeAiOauth", {})
                 r = urllib.request.Request(
                     "https://api.anthropic.com/api/oauth/usage",
                     headers={"Authorization": "Bearer " + o["accessToken"],
@@ -78,7 +83,7 @@ class Claude(QObject):
         self.read_asks(now)
         if now - self.code_at > 5:
             self.code_at = now
-            self.code_open = self.claude_running()
+            self.code_open = self.claude_running() or self.recent_hook(now)
         try:
             for f in sorted((DIR / "terminals").glob("*.json")):
                 try:
@@ -96,7 +101,7 @@ class Claude(QObject):
                 task = d.get("why") if st == "needs" and d.get("why") else d.get("task", "")
                 name = d.get("title") or d.get("area") or "Claude"   # chat title first (Dec 4)
                 terms.append(Terminal(tid, name, task or "", st,
-                                      self.seen.get(tid, True)))
+                                      self.seen.get(tid, True), int(d.get("tokens") or 0)))
         except Exception:
             log.exception("claude read")
         pct = None
@@ -108,16 +113,26 @@ class Claude(QObject):
             pass
         if not self.code_open:               # status only while VS Code or Claude is open
             terms, pct = [], None
-        sig = ([(t.id, t.area, t.task, t.status, t.seen) for t in terms], pct)
+        sig = ([(t.id, t.area, t.task, t.status, t.seen, t.size) for t in terms], pct)
         if sig != self.last:
             self.last = sig
             self.changed.emit(terms, pct)
 
     @staticmethod
+    def recent_hook(now, within=90):
+        """A hook wrote in the last 90 s, so Claude Code runs somewhere the
+        process check cannot see (npm install in a terminal runs as node.exe)."""
+        try:
+            return any(now - f.stat().st_mtime < within for f in (DIR / "terminals").glob("*.json"))
+        except Exception:
+            return False
+
+    @staticmethod
     def claude_running():
         try:
             import psutil
-            names = {"code.exe", "claude.exe"}
+            # VS Code, Cursor, Windsurf, the Claude desktop app and the native claude CLI
+            names = {"code.exe", "claude.exe", "cursor.exe", "windsurf.exe"}
             return any((p.info["name"] or "").lower() in names
                        for p in psutil.process_iter(["name"]))
         except Exception:

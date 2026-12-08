@@ -12,13 +12,12 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+from .. import areas as area_cfg
 from .brain import Brain, Match
 from .parse import Plan, fmt_day, parse, pull_date, tidy
 
 ROOT = Path(__file__).resolve().parents[2]
-CONFIG = ROOT / "capture_config.json"
-if not CONFIG.exists():           # fresh clone, fall back to the example
-    CONFIG = ROOT / "capture_config.example.json"
+CONFIG = area_cfg.config_path()   # capture_config.json, the example on a fresh clone (areas.py)
 NO_WINDOW = 0x08000000
 
 KIND = {                      # label, colour (Apple system colours the notch already uses)
@@ -69,7 +68,7 @@ class Capture:
         self.dupe: Match | None = None
         self.hits: list[Match] = []
         self.sel = 0
-        self.flash = ""           # "Filed to Tasks, RCIG" after Enter
+        self.flash = ""           # "Filed to Tasks, Work" after Enter
         self.error = ""
         self.later_pick = 0       # quick time picked, Left Right (Send later, Dec 6)
         self.later_chat = 0       # chat picked, Up Down, 0 is New chat
@@ -305,7 +304,7 @@ class Capture:
             self.sel = (self.sel + step) % n
 
     def cycle_area(self):
-        if self.plan.kind in ("search", "idea"):
+        if self.plan.kind in ("search", "idea") or not self.areas:
             return
         cur = self.area_override or self.plan.area or self.cfg.get("default_area", self.areas[0])
         i = self.areas.index(cur) if cur in self.areas else -1

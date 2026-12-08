@@ -26,10 +26,12 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
+from . import areas as area_cfg
+
 log = logging.getLogger("notch")
-BRAIN = Path(os.environ.get("BRAIN_DIR", Path.home() / "Brain"))
-REMINDERS = BRAIN / "Reminders.md"
-TASKS = BRAIN / "Tasks.md"
+BRAIN = area_cfg.notes_dir() or Path(os.environ.get("BRAIN_DIR", Path.home() / "Brain"))   # brain_dir in capture_config.json (Dec 8)
+REMINDERS = BRAIN / area_cfg.notes_file("reminders", "Reminders.md")
+TASKS = BRAIN / area_cfg.notes_file("tasks", "Tasks.md")
 HIDDEN = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "notch" / "reminders_hidden.json"
 EVERY = 120          # seconds between reads
 AHEAD = 7            # days in Coming up

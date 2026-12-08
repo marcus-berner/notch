@@ -22,7 +22,7 @@ REM = "\n".join([
     "- [ ] 2026-12-08 | Coming two | ctx",
     "- [ ] 2026-12-09 | Coming three | ctx",
 ])
-TASKS = "\n".join(f"- [ ] Task {n} {LONG} (rcig, due Fri Dec 4, {LONG})" for n in range(6))
+TASKS = "\n".join(f"- [ ] Task {n} {LONG} (club, due Fri Dec 4, {LONG})" for n in range(6))
 
 
 @pytest.fixture(scope="module")

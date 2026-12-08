@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+from .. import areas as area_cfg
 from .parse import Plan, fmt_day, fmt_short
 
 STOP = {"the", "a", "an", "and", "or", "to", "for", "of", "with", "on", "in", "at",
@@ -43,6 +44,7 @@ class Brain:
         self.reminders = self.root / f["reminders"]
         self.daily_dir = self.root / f["daily_dir"]
         self.areas = cfg["areas"]
+        self.names = {a.key: a.name for a in area_cfg.from_config(cfg)}   # log labels (Dec 8)
         self.source = cfg.get("source_tag", "source launcher")
         self._cache: dict[Path, tuple[float, list[str]]] = {}   # search reads each file once until it changes
 
@@ -72,7 +74,7 @@ class Brain:
             return (f"- [ ] {plan.due.isoformat()} | {what} | {area}, added from the launcher {fmt_short(today)}",
                     self.reminders.name)
         if plan.kind == "log":
-            label = area.upper() if area in ("ai", "rcig", "cfa") else area.title()
+            label = self.names.get(area) or area_cfg.default_name(area)
             return f"- {label}, {plan.text}{self.cfg.get('log_suffix', '')}", "Today's note, Log"
         if plan.kind == "idea":
             return f"- Maybe, {plan.text[:1].lower() + plan.text[1:]}", "Today's note, Thoughts"

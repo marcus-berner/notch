@@ -20,7 +20,28 @@ from pathlib import Path
 log = logging.getLogger("notch")
 DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "notch"
 LEDGER = DIR / "tokens2.json"
-LOGS = Path.home() / ".claude" / "projects"
+
+
+def claude_dirs():
+    """Claude Code's folders. CLAUDE_CONFIG_DIR (one or more, comma separated) moves
+    it, else ~/.claude. The terminal, VS Code and the desktop app's Code tab all
+    write there. Both are read when the variable is set (Dec 8)."""
+    out = []
+    for d in (os.environ.get("CLAUDE_CONFIG_DIR") or "").split(","):
+        if d.strip():
+            out.append(Path(os.path.expandvars(os.path.expanduser(d.strip()))))
+    out.append(Path.home() / ".claude")
+    seen, uniq = set(), []
+    for d in out:
+        k = str(d).lower()
+        if k not in seen:
+            seen.add(k)
+            uniq.append(d)
+    return uniq
+
+
+LOG_DIRS = [d / "projects" for d in claude_dirs()]
+LOGS = LOG_DIRS[-1]          # ~/.claude/projects, kept for old callers
 
 # API list prices per million tokens, input and output (claude-api skill, cached
 # Nov 3 2026). Cache write is 1.25x input, cache read 0.05x input on the 5.x
@@ -59,7 +80,8 @@ def scan():
     seen = set(led.get("seen", []))
     days, files = led.setdefault("days", {}), led.setdefault("files", {})
     changed = False
-    for f in LOGS.rglob("*.jsonl"):
+    files_found = [f for d in LOG_DIRS if d.is_dir() for f in d.rglob("*.jsonl")]
+    for f in files_found:
         key = str(f)
         try:
             size = f.stat().st_size
@@ -192,7 +214,10 @@ try:
         def _loop(self):
             while True:
                 try:
-                    self.changed.emit(totals(scan()))
+                    t = totals(scan())
+                    # no Claude Code tokens yet (chat app only), send nothing so the
+                    # token strip and stats card stay hidden (Dec 8)
+                    self.changed.emit(t if t["all"] else {})
                 except Exception:
                     log.exception("tokens")
                 time.sleep(self.EVERY)

@@ -19,6 +19,8 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import QObject, Signal
 
+from . import areas
+
 log = logging.getLogger("notch")
 ROOT = Path(__file__).resolve().parent.parent
 MODELS = ROOT / "models"
@@ -30,7 +32,7 @@ WINDOW = 12.0              # live captions re-read at most this many seconds
 CHUNK_MIN = 5.0            # seconds of speech before the accurate model reads a piece early
 QUIET = 0.25               # seconds of quiet that count as a pause to cut at
 BEAM = 2                   # search width for the accurate model, 2 is near 5 quality, much faster
-HINT = "Claude, VS Code, Granola, Spotify."
+HINT = areas.dictation_hint()   # names dictation should spell right, from capture_config.json (Dec 8)
 
 
 VK_CTRL = {0x11, 0xA2, 0xA3}

@@ -2,7 +2,7 @@
 
 /wrap and /checkpoint call this. The blurb text comes on stdin.
 
-    python -I "<projects>/notch/hooks/handoff.py" rcig "Blueprint call" <<'EOF'
+    python -I "<projects>/notch/hooks/handoff.py" work "Project plan call" <<'EOF'
     ...blurb...
     EOF
 
@@ -18,8 +18,19 @@ import time
 from pathlib import Path
 
 DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "notch"
-AREAS = ("pega", "rcig", "career", "cfa", "courses", "events", "life", "ai")
+ROOT = Path(__file__).resolve().parent.parent
 STICKY = r"shell:AppsFolder\Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe!App"
+
+
+def area_names():
+    """{key: name} for your areas from capture_config.json (Dec 8), {} when there is none."""
+    p = os.environ.get("NOTCH_CAPTURE_CONFIG") or ROOT / "capture_config.json"
+    try:
+        areas = json.loads(Path(p).read_text("utf-8")).get("areas") or {}
+    except Exception:
+        return {}
+    return {str(k).lower(): ((v or {}).get("name") if isinstance(v, dict) else None)
+            or (str(k).upper() if len(str(k)) <= 2 else str(k).title()) for k in areas for v in [areas[k]]}
 
 
 def notch_alive():
@@ -54,10 +65,13 @@ def set_clipboard(text):
         u.CloseClipboard()
 
 
-def save(area, title, text):
+def save(area, title, text, names=None):
     area = area.strip().lower()
-    if area not in AREAS:
-        raise SystemExit(f"area must be one of {', '.join(AREAS)}")
+    names = area_names() if names is None else names
+    if names and area not in names:
+        raise SystemExit(f"area must be one of {', '.join(names)}")
+    if not area.replace("_", "").replace("-", "").isalnum():
+        raise SystemExit("area must be one word, like work")
     text = text.strip("\n")
     if not text.lstrip().lower().startswith("/start"):
         text = f"/start {area}\n{text}"        # the copy always carries the /start line
@@ -81,8 +95,8 @@ def main():
         raise SystemExit("no blurb text on stdin")
     hid, full = save(area, title, text)
     if notch_alive():
-        names = {"rcig": "RCIG", "cfa": "CFA", "ai": "AI"}
-        print(f"notch: saved to Handoffs, {names.get(area.lower(), area.title())}, {title}")
+        name = area_names().get(area.lower()) or area.title()
+        print(f"notch: saved to Handoffs, {name}, {title}")
         return
     ok = set_clipboard(full)
     try:
@@ -92,7 +106,7 @@ def main():
         opened = False
     print("notch off: blurb saved for later"
           + (", copied to clipboard" if ok else ", clipboard failed")
-          + (", Sticky Notes opened. Tell Marcus to paste it into a new note." if opened
+          + (", Sticky Notes opened. Tell the user to paste it into a new note." if opened
              else ", Sticky Notes did not open."))
 
 

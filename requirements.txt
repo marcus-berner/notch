@@ -1,4 +1,5 @@
 PySide6==6.12.1
+psutil==7.2.2
 comtypes==1.5.0
 pycaw==20260927
 numpy==2.5.5

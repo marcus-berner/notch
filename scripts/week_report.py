@@ -16,9 +16,13 @@ from datetime import date, timedelta
 from pathlib import Path
 
 DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "notch" / "week"
-NAMES = {"ai": "AI", "pega": "Pega", "rcig": "RCIG", "cfa": "CFA", "career": "Career",
-         "courses": "Courses", "events": "Events", "life": "Life", "comms": "Email and chat",
-         "break": "Breaks", "other": "Other"}
+NAMES = {"comms": "Email and chat", "break": "Breaks", "other": "Other"}
+try:                         # area names from capture_config.json (Dec 8), stdlib only
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from notch import areas as _areas
+    NAMES = {**{a.key: a.name for a in _areas.load()}, **NAMES}
+except Exception:
+    pass
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 

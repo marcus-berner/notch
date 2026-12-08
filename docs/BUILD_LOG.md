@@ -118,3 +118,21 @@ Design B (Marcus picked it, page https://claude.ai/artifact/8C7wUwmxvrgBvLkQatZk
 - A VS Code tab that is already open does not reload when a run adds to its chat. Close the tab, then open the chat again (Done row or bubble) to see the new turns.
 - Dec 7, the result email is now simple HTML. `md_to_html` in later_run.py turns headings, `-` and `1.` lists, bold, code, links and ``` blocks into HTML, `md_to_plain` cleans the plain text part. Test `test_result_email_markdown`.
 - Dec 7, the notch once went invisible right after a reply run (still running, nothing in the log, fixed by a restart). Cause not found. Ruled out, threads (all signal handlers run on the main thread, tested), drawing errors (every Later state drawn offscreen with no error), mirroring and permission asks. Two safety nets added in app.py. Every uncaught Python error, in Qt or a thread, now goes to notch.log (pythonw used to drop them). `check_alive` runs every 3 s and fixes a hidden, minimized, off screen, not topmost, faded or frozen window, logging "watchdog fixed ..." with what was wrong. If it happens again, that line names the cause.
+- Dec 8, freeze guard. The notch froze at 12:45 am right after a 392 word dictation (log stopped, no crash, watchdog silent, so the main thread hung). The main thread now writes `.notch.beat` every 2 s. No beat for 20 s, faulthandler dumps every thread's stack into crash.log. No beat for 30 s, run.pyw kills the frozen notch and starts it again ("watcher ... froze (no heartbeat 30 s)" in crash.log). A wake from sleep gets a fresh 30 s. Next freeze, read the stack dump above that line for the cause.
+
+## Added Dec 7, reply bubble opens Outlook
+- Tap the blue "X replied" bubble and it opens the new Outlook app (`open_outlook` in app.py, launched by its Start menu id, classic outlook.exe as the fallback), not Gmail. It does not jump to the exact email. Send later bubbles still open their VS Code chat.
+- A small x on the right of the bubble, or a right click anywhere on it, dismisses it without opening anything (act "maildismiss").
+
+## Added Dec 7, chat size on terminal rows
+- Each row in the hover terminal list shows the chat size at the right of its second line, like "82K". Not on the pill (Marcus Dec 7).
+- Size is the same sum as the statusLine and `04 AI Stack/Scripts/chat_size_warn.py`, the last main reply's input plus cache read plus cache write tokens.
+- `hooks/notch_hook.py` reads it from the chat history on each prompt and stop and saves it as `tokens` in the terminal file. `notch/claude.py` passes it on as `Terminal.size`, `draw_bubble` list mode draws it.
+- Grey under 120K, yellow from 120K, red from 150K, the same marks as the chat size warning. Rows with no reply yet show nothing.
+- Tests in `tests/test_chat_size_row.py`.
+
+## Added Dec 7, compact button on red rows
+- A red "compact" chip shows left of the size on rows at 150K and up. Tap it, the chat comes to the front and /compact is pasted into its box. Marcus presses Enter (he picked jump and paste over auto send or copy only).
+- Why not send it straight in. The Claude link `open?session=..&prompt=..` drops the prompt when the chat is already open ("Session is already open. Your prompt was not applied"). A background `claude -p /compact --resume` is out too, the open tab would not see the compacted chat.
+- `compact_chat` in app.py. Puts /compact on the clipboard, jumps to the chat, waits 0.9 s, pastes only if code.exe is in front (else /compact stays on the clipboard), then puts his old clipboard back after 1.5 s. Log lines "compact <id> pasted" or "left on clipboard".
+- Test in `tests/test_chat_size_row.py`.

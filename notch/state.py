@@ -34,6 +34,7 @@ class Terminal:
     task: str
     status: str  # working, done, idle, needs
     seen: bool = False  # done terminals stay blue in the bubble until hovered
+    size: int = 0       # chat size in tokens after the last reply, 0 if unknown (Dec 7)
 
 
 @dataclass
@@ -83,8 +84,8 @@ def load_sample(state: NotchState):
     state.update(
         session_pct=42,
         terminals=[
-            Terminal("a", "Pega", "Updating the RAID log template for the client", "working"),
-            Terminal("b", "RCIG", "Cutting the sponsor deck from 78 slides down to about 25", "working"),
-            Terminal("c", "CFA", "Practical Skills Module notes", "done"),
+            Terminal("a", "Work", "Updating the project plan template", "working"),
+            Terminal("b", "Club", "Cutting the sponsor deck from 78 slides down to about 25", "working"),
+            Terminal("c", "School", "Practice exam notes", "done"),
         ],
     )

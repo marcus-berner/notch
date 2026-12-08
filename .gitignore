@@ -7,3 +7,8 @@ __pycache__/
 models/
 capture_config.json
 config.json
+*.bak-*
+*.tmp
+.notch.beat
+crash*.log
+.pytest_cache/

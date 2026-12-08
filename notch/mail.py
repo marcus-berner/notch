@@ -20,11 +20,13 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
+from . import areas as area_cfg
+
 log = logging.getLogger("notch")
 ROOT = Path(__file__).resolve().parent.parent
 DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "notch"
 SEEN = DIR / "mail_seen.json"
-NOW = Path(os.environ.get("BRAIN_DIR", Path.home() / "Brain")) / "Now.md"
+NOW = (area_cfg.notes_dir() or Path(os.environ.get("BRAIN_DIR", Path.home() / "Brain"))) / "Now.md"   # brain_dir from capture_config.json (Dec 8)
 EVERY = 300          # backup check, IDLE does the fast path
 
 

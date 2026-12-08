@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import smtplib
 import subprocess
 import sys
@@ -33,8 +34,27 @@ sys.path.insert(0, str(ROOT))
 from notch import later as L          # noqa: E402
 
 # lower case c, the same folder name VS Code uses, so --resume finds its chats
-MARCUS = r"c:\Users\user\Marcus"
+def _notes_dir() -> str:
+    """Folder the job runs in. NOTES_DIR env, else notes_dir in capture_config.json, else Marcus's folder."""
+    if os.environ.get("NOTES_DIR"):
+        return os.environ["NOTES_DIR"]
+    cfg = {}
+    try:
+        cfg = json.loads((ROOT / "capture_config.json").read_text(encoding="utf-8"))
+        if cfg.get("notes_dir"):
+            return os.path.expandvars(os.path.expanduser(cfg["notes_dir"]))
+    except (OSError, ValueError):
+        pass
+    mine = r"c:\Users\user\Marcus"
+    if not os.path.isdir(mine) and cfg.get("brain_dir"):    # anyone else, their notes folder (Dec 8)
+        return os.path.expandvars(os.path.expanduser(cfg["brain_dir"]))
+    return mine
+
+
+MARCUS = _notes_dir()
 CLAUDE = Path(os.environ["USERPROFILE"]) / ".local" / "bin" / "claude.exe"
+if not CLAUDE.exists():                     # npm installs put claude on PATH instead
+    CLAUDE = Path(shutil.which("claude") or CLAUDE)
 OPUS = os.environ.get("NOTCH_LATER_MODEL", "claude-opus-5-5")   # env only for tests
 LOGS = L.JOBS / "logs"
 TIMEOUT = 2 * 3600

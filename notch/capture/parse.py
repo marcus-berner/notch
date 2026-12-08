@@ -3,7 +3,7 @@
 Pure functions, no files touched, so it is easy to test.
 
     task finish stats PS5 tue      -> task, courses, due Tue
-    remind call Sam fri 10am        -> reminder, rcig, Fri 10 am
+    remind call Sam fri 10am        -> reminder, club, Fri 10 am
     log sent the sponsor memo        -> log line in today's note
     idea a fixed address for the TV  -> "Maybe, ..." in today's note
     anything else                    -> search
@@ -160,7 +160,7 @@ def pull_time(text: str) -> tuple[str | None, str]:
 
 
 def pull_area(text: str, areas: dict) -> tuple[str | None, str, str]:
-    """Area typed as a word (rcig) or #rcig wins. Else guess from keywords."""
+    """Area typed as a word (work) or #work wins. Else guess from keywords."""
     for name in areas:
         m = re.search(rf"(?:^|\s)#?{re.escape(name)}(?=\s|$|[,.])", text, flags=re.I)
         if m and (m.group(0).strip().startswith("#") or _is_tag_position(text, m)):

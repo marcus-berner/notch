@@ -20,7 +20,24 @@ TERMS = DIR / "terminals"
 ASKS, ANSWERS = DIR / "asks", DIR / "answers"
 SKIP_ASK = {"AskUserQuestion", "ExitPlanMode"}   # questions stay in VS Code
 WAIT = 540            # seconds, under the 600 s hook timeout
-AREAS = ["Pega", "RCIG", "Career", "CFA", "Courses", "Events", "Life", "AI"]
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def area_names():
+    """{key: name} for your areas, from capture_config.json (Dec 8). Reads the
+    file the same way notch/areas.py does, in show order, {} when there is none."""
+    p = os.environ.get("NOTCH_CAPTURE_CONFIG") or ROOT / "capture_config.json"
+    try:
+        cfg = json.loads(Path(p).read_text("utf-8"))
+        raw = {str(k).lower(): (v if isinstance(v, dict) else {}) for k, v in (cfg.get("areas") or {}).items()}
+    except Exception:
+        return {}
+    order = [k for k in (cfg.get("area_order") or []) if k in raw] + list(raw)
+    out = {}
+    for k in order:
+        if k not in out:
+            out[k] = raw[k].get("name") or (k.upper() if len(k) <= 2 else k.title())
+    return out
 
 
 def read_input():
@@ -30,11 +47,14 @@ def read_input():
         return {}
 
 
-def find_area(text):
+def find_area(text, names=None):
+    """Area name from "/start <area>", else the first area name in the prompt."""
+    names = area_names() if names is None else names
     m = re.match(r"\s*/start\s+(\w+)", text or "", re.I)
     if m:
-        return m.group(1).capitalize() if m.group(1).upper() not in ("RCIG", "CFA", "AI") else m.group(1).upper()
-    for a in AREAS:
+        w = m.group(1)
+        return names.get(w.lower()) or w.capitalize()
+    for a in names.values():
         if re.search(r"\b" + re.escape(a) + r"\b", text or "", re.I):
             return a
     return None
@@ -85,6 +105,32 @@ def chat_title(path):
             if d.get("type") == "ai-title" and d.get("aiTitle") and ai is None:
                 ai = d["aiTitle"]
     return ai
+
+
+def chat_tokens(path):
+    """Chat size, the same sum as 04 AI Stack/Scripts/chat_size_warn.py and the
+    statusLine. Last main reply's input + cache read + cache write tokens (Dec 7)."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - 2_000_000))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except Exception:
+        return None
+    for line in reversed(lines):
+        if '"usage"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except Exception:
+            continue
+        if row.get("type") != "assistant" or row.get("isSidechain"):
+            continue
+        u = (row.get("message") or {}).get("usage") or {}
+        if u:
+            return (u.get("input_tokens", 0) + u.get("cache_read_input_tokens", 0)
+                    + u.get("cache_creation_input_tokens", 0))
+    return None
 
 
 def save(f, cur):
@@ -168,6 +214,10 @@ def main():
         t = chat_title(data["transcript_path"])
         if t:
             cur["title"] = t
+    if data.get("transcript_path") and event in ("prompt", "stop"):
+        n = chat_tokens(data["transcript_path"])
+        if n is not None:
+            cur["tokens"] = n
     if event == "ask":
         ask(data, f, cur)
         return

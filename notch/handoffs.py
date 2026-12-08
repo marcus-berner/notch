@@ -11,16 +11,18 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
+from . import areas as area_cfg
+
 log = logging.getLogger("notch")
 DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "notch" / "handoffs"
 USED = DIR / "used"
-AREAS = ("pega", "rcig", "career", "cfa", "courses", "events", "life", "ai")
-NAMES = {"pega": "Pega", "rcig": "RCIG", "career": "Career", "cfa": "CFA",
-         "courses": "Courses", "events": "Events", "life": "Life", "ai": "AI"}
+_AREAS = area_cfg.load()          # from capture_config.json (Dec 8)
+AREAS = tuple(a.key for a in _AREAS)
+NAMES = {a.key: a.name for a in _AREAS}
 
 
 def area_name(a):
-    return NAMES.get(a, a.title())
+    return NAMES.get(a) or area_cfg.default_name(a)
 
 
 class Handoffs(QObject):

@@ -25,7 +25,7 @@ class KeyCatcher(QWidget):
         super().__init__(None, Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint)
         self.cap = cap
         self.inbox = inbox
-        self.toast = ("", 0.0)        # short line on the inbox card, like "Task added, RCIG"
+        self.toast = ("", 0.0)        # short line on the inbox card, like "Task added, Work"
         self.setWindowOpacity(0.01)
         self.setFixedSize(1, 1)
         self.setFocusPolicy(Qt.StrongFocus)

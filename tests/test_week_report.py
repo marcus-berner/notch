@@ -21,17 +21,19 @@ def test_empty_week(tmp_path, monkeypatch):
 
 def test_week_with_last_week(tmp_path, monkeypatch):
     monkeypatch.setattr(wr, "DIR", tmp_path)
-    put(tmp_path, "2026-11-23", {"cfa": 7200, "ai": 3600})                  # last Monday
-    put(tmp_path, "2026-11-30", {"ai": 10800, "comms": 1800}, {"code.exe": 10800})
-    put(tmp_path, "2026-12-02", {"rcig": 5400, "break": 900}, {"chrome.exe": 6300})
-    put(tmp_path, "2026-12-04", {"pega": 999999})                            # after "today", ignored
+    monkeypatch.setattr(wr, "NAMES", {"work": "Work", "school": "School", "club": "Club",
+                                      "comms": "Email and chat", "break": "Breaks", "other": "Other"})
+    put(tmp_path, "2026-11-23", {"school": 7200, "work": 3600})              # last Monday
+    put(tmp_path, "2026-11-30", {"work": 10800, "comms": 1800}, {"code.exe": 10800})
+    put(tmp_path, "2026-12-02", {"club": 5400, "break": 900}, {"chrome.exe": 6300})
+    put(tmp_path, "2026-12-04", {"side": 999999})                            # after "today", ignored
     out = wr.report(date(2026, 12, 1), today=date(2026, 12, 3))
     assert out.startswith("Week of Nov 30 to Dec 6 so far")
     assert "Tracked 5.2h" in out and "up 2.2h on the same days last week" in out
-    assert "- AI 3h" in out and "up 2h" in out
-    assert "Dropped off since last week, CFA" in out
-    assert "- Mon 3.5h, mostly AI, busiest" in out
-    assert "Pega" not in out
+    assert "- Work 3h" in out and "up 2h" in out
+    assert "Dropped off since last week, School" in out
+    assert "- Mon 3.5h, mostly Work, busiest" in out
+    assert "Side" not in out
     assert "Other" not in out                       # nothing under a minute shows
     assert out.index("- code 3h") < out.index("- chrome 1.8h")
 

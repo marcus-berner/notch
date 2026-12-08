@@ -23,13 +23,13 @@ Format is date, what to do, context.
 """
 TASKS = """# Tasks
 
-## RCIG
-- [ ] Send the invite, draft in Ready for Review (rcig, due Sun Dec 6, moved by Marcus Dec 5, prep for: social Dec 9)
+## Club
+- [ ] Send the invite, draft in Ready for Review (club, due Sun Dec 6, moved by Marcus Dec 5, prep for: social Dec 9)
 - [ ] Past one (career, due Fri Dec 4, batched with Cameron (EY) and Gio)
 - [ ] Later one (cfa, due Thu Dec 17)
-- [ ] No date (rcig, soon)
-- [x] Done one (rcig, due Sun Dec 6)
-- [ ] Bring back the Prep Guide (02 Workshop Nov 3/Old/v1.docx) once done (pega)
+- [ ] No date (club, soon)
+- [x] Done one (club, due Sun Dec 6)
+- [ ] Bring back the Prep Guide (02 Workshop Nov 3/Old/v1.docx) once done (work)
 """
 
 
@@ -49,7 +49,7 @@ def test_hidden_today_line_drops():
 def test_tasks_due_today_or_earlier():
     t = parse_tasks(TASKS, TODAY)
     assert [i["what"] for i in t] == ["Past one", "Send the invite, draft in Ready for Review"]
-    assert t[1]["area"] == "rcig" and t[0]["date"] == "2026-12-04"
+    assert t[1]["area"] == "club" and t[0]["date"] == "2026-12-04"
 
 
 def test_badge_count():
@@ -60,10 +60,10 @@ def test_badge_count():
 def test_tail_group_and_due():
     assert tail_group("a (b (c) d)") == ("a", "b (c) d")
     assert tail_group("no group") == ("no group", "")
-    assert due_date("rcig, due Sun Dec 6", TODAY) == date(2026, 12, 6)
+    assert due_date("club, due Sun Dec 6", TODAY) == date(2026, 12, 6)
     assert due_date("x, due Jan 3", TODAY) == date(2027, 1, 3)       # nearest year
     assert due_date("x, due Thu Nov 26 morning", TODAY) == date(2026, 11, 26)
-    assert due_date("rcig, December", TODAY) is None
+    assert due_date("club, December", TODAY) is None
 
 
 def test_tick_and_snooze_text():
@@ -127,11 +127,11 @@ def test_actions_on_copies(tmp_path, monkeypatch):
 
 def test_task_tomorrow():
     from notch.reminders import snoozed_task
-    line = "- [ ] Send the invite (rcig, due Sun Dec 6, moved by Marcus Dec 5, prep for: social Dec 9)"
+    line = "- [ ] Send the invite (club, due Sun Dec 6, moved by Marcus Dec 5, prep for: social Dec 9)"
     assert snoozed_task(line, TODAY) == line.replace("due Sun Dec 6", "due Mon Dec 7")
     nested = "- [ ] Past one (career, due Fri Dec 4, batched with Cameron (EY) and Gio)"
     assert "due Mon Dec 7, batched" in snoozed_task(nested, TODAY)
-    assert snoozed_task("- [ ] no date (rcig)", TODAY) == "- [ ] no date (rcig)"
+    assert snoozed_task("- [ ] no date (club)", TODAY) == "- [ ] no date (club)"
 
 
 def test_task_tomorrow_on_copy(tmp_path):

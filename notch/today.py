@@ -11,11 +11,13 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
+from . import areas as area_cfg
+
 log = logging.getLogger("notch")
-MARCUS = Path(os.environ.get("NOTES_DIR", Path.home() / "Notes"))
-JOURNAL = MARCUS / "05 Personal" / "Journal" / "Entries"
-WORK = MARCUS / "02 Active"
-INBOX = Path(os.environ.get("BRAIN_DIR", Path.home() / "Brain")) / "Inbox" / "Phone"
+# optional folders from capture_config.json (Dec 8). Unset means the row is hidden.
+JOURNAL = area_cfg.config_dir("journal_dir")   # <date>.md entries, AM and PM journal pills
+WORK = area_cfg.config_dir("work_dir")         # Recent files row
+INBOX = area_cfg.config_dir("inbox_dir") or (area_cfg.notes_dir() or Path.home() / "Notes") / "Inbox"
 WORK_TYPES = {".pptx", ".docx", ".xlsx", ".pdf", ".md", ".html", ".mp4"}
 # Days to these, from config.json "countdowns" if set (Marcus Dec 5)
 COUNTDOWNS = [
@@ -48,7 +50,8 @@ class Today(QObject):
 
     def read(self):
         return {"countdowns": self.countdowns(), "journal": self.journal(),
-                "night_on": night_on(), "files": recent_files()}
+                "night_on": night_on(), "files": recent_files(),
+                "night_row": SCRIPT.exists()}           # night jobs are an add-on, hidden without it
 
     def countdowns(self):
         out, today = [], date.today()
@@ -64,7 +67,10 @@ class Today(QObject):
     @staticmethod
     def journal():
         """AM is done once today's entry exists, PM once its PM transcript or a
-        PM section does. Only checks file names and headings, never reads them out."""
+        PM section does. Only checks file names and headings, never reads them out.
+        None when no journal_dir is set, the card hides the pills."""
+        if JOURNAL is None:
+            return None
         d = date.today().isoformat()
         day = JOURNAL / f"{d}.md"
         am = day.exists()
@@ -99,6 +105,8 @@ def set_night(on):
 
 def recent_files(n=3, days=7):
     """Newest work files in 02 Active, the decks, docs and PDFs Claude makes."""
+    if WORK is None:
+        return []
     cut, found = time.time() - days * 86400, []
     for root, dirs, files in os.walk(WORK):
         dirs[:] = [x for x in dirs if not x.startswith((".", "_", "Old")) and x != "node_modules"]

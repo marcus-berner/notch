@@ -29,16 +29,9 @@ SAVE_EVERY = 30
 # extra buckets beside the Brain areas
 EXTRA = ("comms", "break", "other")
 
-# words in a window title that point at an area, on top of capture_config words
+# words in a window title that point at a bucket. Your own area rules come first,
+# from "title_rules" in capture_config.json (Dec 8), then these, then area words.
 TITLE_RULES = [
-    (r"\bpega\b|consulting delivery", "pega"),
-    (r"\brcig\b|bootcamp|hackathon|networking night|sponsor", "rcig"),
-    (r"linkedin|job search|resume|cover letter|interview|indeed|workday", "career"),
-    (r"\bcfa\b|practical skills", "cfa"),
-    (r"\beco ?\d{3}|\brsm ?\d{3}|quercus|acorn|courses year|lecture|problem set", "courses"),
-    (r"events assistant|(?<!night )\bshift\b(?! ?\+)", "events"),   # not Night Shift (AI job) or shift+key
-    (r"notch|tv-remote|brain-launcher|ai stack|claude|anthropic|github|obsidian|\bai\b", "ai"),
-    (r"\blife\b|gmail setup|flight|porter|westjet|bank", "life"),
     (r"youtube|netflix|instagram|tiktok|reddit|disney\+|crave|twitch|x\.com", "break"),
     (r"outlook|gmail|inbox|teams|slack|whatsapp|messenger|imessage", "comms"),
 ]
@@ -86,14 +79,18 @@ def front_window() -> tuple[str, str]:
     return exe, buf.value
 
 
-def classify(exe: str, title: str, area_words: dict | None = None) -> str | None:
+def classify(exe: str, title: str, area_words: dict | None = None,
+             title_rules: list | None = None) -> str | None:
     """Area for one look, None when it should not count (lock screen, start menu)."""
     if exe in SKIP_APPS or (not exe and not title):
         return None
     low = title.lower()
-    for pat, area in TITLE_RULES:
-        if re.search(pat, low):
-            return area
+    for pat, area in list(title_rules or []) + TITLE_RULES:
+        try:
+            if re.search(pat, low):
+                return area
+        except re.error:
+            continue                    # a broken rule in the config is skipped
     for area, words in (area_words or {}).items():
         if any(re.search(rf"\b{re.escape(w)}\b", low) for w in words):
             return area
@@ -109,9 +106,10 @@ def week_start(d: date) -> date:
 class Week(QObject):
     changed = Signal(dict)       # {"days": [{date, areas{}}x7], "total": {}, "today": {}}
 
-    def __init__(self, area_words: dict | None = None):
+    def __init__(self, area_words: dict | None = None, title_rules: list | None = None):
         super().__init__()
         self.area_words = area_words or {}
+        self.title_rules = title_rules or []
         DIR.mkdir(parents=True, exist_ok=True)
         self.day = date.today()
         self.data = self._load(self.day)
@@ -151,7 +149,7 @@ class Week(QObject):
                     self.current = None
                     continue
                 exe, title = front_window()
-                area = classify(exe, title, self.area_words)
+                area = classify(exe, title, self.area_words, self.title_rules)
                 self.current = area
                 if not area:
                     continue

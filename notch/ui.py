@@ -15,6 +15,8 @@ from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetricsF, QLinearGradien
                            QPainter, QPainterPath, QPen, QRadialGradient)
 from PySide6.QtWidgets import QWidget
 
+from . import areas as area_cfg
+
 log = logging.getLogger("notch")
 
 # ---- look -------------------------------------------------------------
@@ -101,12 +103,13 @@ OPEN_W, OPEN_H_SONG, OPEN_H_EMPTY = 252, 226, 164   # second squeeze, Marcus "sl
 FOOT = 16            # page dots under both card faces (Handoffs card, Dec 4)
 HAND_HEAD, HAND_SEC, HAND_ROW = 80, 30, 26   # head holds the Start chat row (Dec 5)
 UNDO_FOR = 4.0       # seconds the Undo shows after a blurb is copied
-AREA_ORDER = ("pega", "rcig", "career", "cfa", "courses", "events", "life", "ai")
-AREA_NAME = {"pega": "Pega", "rcig": "RCIG", "career": "Career", "cfa": "CFA",
-             "courses": "Courses", "events": "Events", "life": "Life", "ai": "AI"}
-AREA_COLOR = {"pega": "#FF9F0A", "rcig": "#0A84FF", "career": "#30D158", "cfa": "#FFD60A",
-              "courses": "#64D2FF", "events": "#FF375F", "life": "#66D4CF", "ai": "#BF5AF2"}
-PILL = {"rest": (150, 36, 18), "open": (OPEN_W, OPEN_H_SONG, OPEN_PAD + ART_R),
+# areas come from capture_config.json, see areas.py (Dec 8). Read once at start.
+_AREAS = area_cfg.load()
+AREA_ORDER = tuple(a.key for a in _AREAS)
+AREA_NAME = {a.key: a.name for a in _AREAS}
+AREA_COLOR = {a.key: a.color for a in _AREAS}
+START_LETTERS = {a.key: a.letter for a in _AREAS}
+PILL ={"rest": (150, 36, 18), "open": (OPEN_W, OPEN_H_SONG, OPEN_PAD + ART_R),
         "hand": (OPEN_W, OPEN_H_EMPTY, OPEN_PAD + ART_R),
         "cover": (36, 36, 18), "talk": (340, 44, 22),
         "today": (OPEN_W, 0, OPEN_PAD + ART_R), "week": (OPEN_W, 0, OPEN_PAD + ART_R),
@@ -119,9 +122,8 @@ SET_W, SET_ROW, SET_TILE = 300, 28, 52    # Settings card, gear on the song card
 REM_MAX = {"due": 4, "tasks": 3, "coming": 2}   # rows shown per list, the caption has the full count
 REM_FLASH = 5.0      # seconds the Done or Tomorrow line with Undo stays
 BUBBLE_MAIL = (190, 36, 18)
-START_LETTERS = {"pega": "P", "rcig": "R", "career": "Ca", "cfa": "CF",
-                 "courses": "Co", "events": "E", "life": "L", "ai": "AI"}
 BUBBLE_ALERT = (170, 36, 18)
+MAIL_X = 22     # dismiss x on the mail chip (Marcus Dec 7)
 ASK_W, ASK_H = 380, 128
 BUBBLE_LIST_W, LIST_ROW, LIST_HEAD, LIST_PAD = 360, 40, 44, 20
 LIST_MAX_ROWS = 5   # was 6, room for the token strip (Dec 5)
@@ -366,6 +368,7 @@ class NotchWindow(QWidget):
         self.wheel_acc, self.wheel_last, self.wheel_armed = 0.0, 0.0, True
         self.sound_open = False            # device row under the volume, toggled by the button
         self.row_rects = {}                # terminal id to its row in the list, for clicks
+        self.compact_rects = {}            # terminal id to its compact button, red rows only (Dec 7)
         self.bub_face = "list"             # list or stats, the token card (Dec 5)
         self.bub_dots = {}                 # list and stats page dots under the bubble
         self.odo = None                    # odometer value shown, rolls up to the real total
@@ -604,7 +607,7 @@ class NotchWindow(QWidget):
         elif bm == "alert":
             self.bub.target(self.chip_w(self.alert_text()), 36, 18)
         elif bm == "mail":
-            self.bub.target(self.chip_w(self.mail_text()), 36, 18)
+            self.bub.target(self.chip_w(self.mail_text()) + MAIL_X, 36, 18)   # room for the x (Dec 7)
         elif bm == "ask":
             self.bub.target(ASK_W, ASK_H, 26)
         elif bm == "list":
@@ -868,12 +871,22 @@ class NotchWindow(QWidget):
                             self.relayout()
                         return
             if self.bub.mode == "list":
+                for tid, r in self.compact_rects.items():   # before the row, the button sits inside it
+                    if r.adjusted(-4, -4, 4, 4).contains(e.position()):
+                        self.act.emit("compact", tid)
+                        return
                 for tid, r in self.row_rects.items():
                     if r.contains(e.position()):
                         self.jump.emit(tid)
                         return
             elif self.bub.mode == "mail" and self.state.d.mails:
-                self.act.emit("mail", self.state.d.mails[0].get("msgid", ""))
+                # x or right click dismisses, anywhere else opens Outlook (Marcus Dec 7)
+                mid = self.state.d.mails[0].get("msgid", "")
+                xr = getattr(self, "mail_x_rect", None)
+                if e.button() == Qt.RightButton or (xr and xr.adjusted(-6, -6, 6, 6).contains(e.position())):
+                    self.act.emit("maildismiss", mid)
+                else:
+                    self.act.emit("mail", mid)
                 return
             elif self.bub.mode == "alert" and self.state.needs():
                 self.jump.emit(self.state.needs()[0].id)
@@ -1794,7 +1807,16 @@ class NotchWindow(QWidget):
             p.drawEllipse(QRectF(x + 14, y + 14.5, 7, 7))
             p.setPen(WHITE)
             p.setFont(font(12, QFont.Bold))
-            self.text(p, QRectF(x + 29, y, r.width() - 29 - 12, 36), self.mail_text())
+            self.text(p, QRectF(x + 29, y, r.width() - 29 - 12 - MAIL_X, 36), self.mail_text())
+            # small x on the right, dismiss without opening (Marcus Dec 7)
+            cx, cy = x + r.width() - 12 - MAIL_X / 2 + 4, y + 18
+            self.mail_x_rect = QRectF(cx - 8, cy - 8, 16, 16)
+            pen = QPen(SECONDARY)
+            pen.setWidthF(1.6)
+            pen.setCapStyle(Qt.RoundCap)
+            p.setPen(pen)
+            p.drawLine(QPointF(cx - 4, cy - 4), QPointF(cx + 4, cy + 4))
+            p.drawLine(QPointF(cx - 4, cy + 4), QPointF(cx + 4, cy - 4))
         elif mode == "ask":
             self.draw_ask(p, x, y)
         elif mode == "stats":
@@ -1808,6 +1830,7 @@ class NotchWindow(QWidget):
             p.drawText(QRectF(x + P, y + 12, 160, 22), Qt.AlignVCenter, "Claude Code")
             self.badge(p, x + W - P, y + 23, str(n))
             self.row_rects = {}
+            self.compact_rects = {}
             for i, t in enumerate(d.terminals[:LIST_MAX_ROWS]):
                 ry = y + LIST_HEAD + i * LIST_ROW
                 self.row_rects[t.id] = QRectF(x + 8, ry - 4, W - 16, LIST_ROW)
@@ -1825,9 +1848,28 @@ class NotchWindow(QWidget):
                 p.setPen(WHITE)
                 p.setFont(font(12, QFont.Bold))
                 self.text(p, QRectF(tx, ry, tw, 18), t.area)
-                p.setPen(MUTED)
                 p.setFont(font(12, family=MONO))
-                self.text(p, QRectF(tx, ry + 17, tw, 18), t.task)
+                kw = 0
+                if t.size:   # chat size, hover list only, warn colours match chat_size_warn.py (Dec 7)
+                    k = f"{round(t.size / 1000)}K"
+                    kw = QFontMetricsF(p.font()).horizontalAdvance(k)
+                    p.setPen(RED if t.size >= 150_000 else YELLOW if t.size >= 120_000 else MUTED)
+                    p.drawText(QRectF(x + W - P - kw, ry + 17, kw + 2, 18), Qt.AlignVCenter, k)
+                    kw += 10
+                    if t.size >= 150_000:   # red row, compact button left of the size (Marcus Dec 7)
+                        p.setFont(font(10, QFont.Bold))
+                        cw = QFontMetricsF(p.font()).horizontalAdvance("compact") + 12
+                        cr = QRectF(x + W - P - kw - cw, ry + 18.5, cw, 15)
+                        self.compact_rects[t.id] = cr
+                        p.setPen(QPen(RED, 1.2))
+                        p.setBrush(Qt.NoBrush)
+                        p.drawRoundedRect(cr, 7.5, 7.5)
+                        p.setPen(RED)
+                        p.drawText(cr, Qt.AlignCenter, "compact")
+                        kw += cw + 8
+                        p.setFont(font(12, family=MONO))
+                p.setPen(MUTED)
+                self.text(p, QRectF(tx, ry + 17, min(tw, W - P - kw - (tx - x)), 18), t.task)
             if d.tokens:
                 self.draw_tokens(p, x, y + LIST_HEAD + min(len(d.terminals), LIST_MAX_ROWS) * LIST_ROW + 4)
                 self.bubble_dots_foot(p, r, "list")
@@ -2016,6 +2058,8 @@ class NotchWindow(QWidget):
         """One tap starts a chat on an area, /start already typed (Marcus Dec 5)."""
         m = QPointF(self.mapFromGlobal(QCursor.pos()))
         n = len(AREA_ORDER)
+        if not n:                       # no areas set up yet (Dec 8)
+            return
         step = (W - P * 2) / n
         hovered = None
         for i, a in enumerate(AREA_ORDER):
@@ -2039,9 +2083,11 @@ class NotchWindow(QWidget):
                    f"Start {AREA_NAME.get(hovered, '')}" if hovered else "")
 
     def today_h(self):
-        files = len((self.state.d.today or {}).get("files", [])[:3])
-        rows = -(-len((self.state.d.today or {}).get("countdowns", [])) // 3) or 1
-        return OPEN_PAD + 28 + rows * CD_ROW + 6 + 36 + 36 + (22 + files * 24 if files else 0) + FOOT + 12
+        t = self.state.d.today or {}
+        files = len(t.get("files", [])[:3])
+        rows = -(-len(t.get("countdowns", [])) // 3) or 1
+        extra = (36 if t.get("journal", {}) is not None else 0) + (36 if t.get("night_row", True) else 0)
+        return OPEN_PAD + 28 + rows * CD_ROW + 6 + extra + (22 + files * 24 if files else 0) + FOOT + 12
 
     def draw_today(self, p, r):
         """Today card. Countdown, journal, night jobs, speak to the Brain, recent
@@ -2078,10 +2124,10 @@ class NotchWindow(QWidget):
             p.setFont(font(10, QFont.Bold))
             self.text(p, QRectF(cx, ry + 26, colw - 6, 14), label)
         cy += (-(-len(cds) // 3) or 1) * CD_ROW + 6
-        # journal, two pills
-        j = t.get("journal") or {}
+        # journal, two pills, hidden when no journal folder is set (Dec 8)
+        j = t.get("journal", {})
         pw = (W - P * 2 - 8) / 2
-        for i, k in enumerate(("am", "pm")):
+        for i, k in enumerate(("am", "pm") if j is not None else ()):
             rr = QRectF(x + P + i * (pw + 8), cy, pw, 28)
             done = bool(j.get(k))
             if not done:
@@ -2101,21 +2147,23 @@ class NotchWindow(QWidget):
             p.setPen(MUTED if done else WHITE)
             p.setFont(font(12, QFont.Bold))
             p.drawText(rr.adjusted(28, 0, 0, 0), Qt.AlignVCenter, f"{k.upper()} journal")
-        cy += 36
-        # night jobs switch
+        if j is not None:
+            cy += 36
+        # night jobs switch, only with the night jobs add-on (Dec 8)
         on = t.get("night_on")
-        p.setPen(WHITE)
-        p.setFont(font(12, QFont.Bold))
-        p.drawText(QRectF(x + P, cy, 160, 28), Qt.AlignVCenter, "Night jobs tonight")
-        # (switch below, row is 28 tall like the pills)
-        sw = QRectF(x + W - P - 40, cy + 4, 40, 22)
-        self.buttons["night"] = sw.adjusted(-6, -4, 4, 4)
-        p.setPen(Qt.NoPen)
-        p.setBrush(GREEN if on else (LINE if on is not None else dim(LINE, 120)))
-        p.drawRoundedRect(sw, 11, 11)
-        p.setBrush(PURE_W)
-        p.drawEllipse(QPointF(sw.right() - 11 if on else sw.x() + 11, sw.center().y()), 9, 9)
-        cy += 36
+        if t.get("night_row", True):
+            p.setPen(WHITE)
+            p.setFont(font(12, QFont.Bold))
+            p.drawText(QRectF(x + P, cy, 160, 28), Qt.AlignVCenter, "Night jobs tonight")
+            # (switch below, row is 28 tall like the pills)
+            sw = QRectF(x + W - P - 40, cy + 4, 40, 22)
+            self.buttons["night"] = sw.adjusted(-6, -4, 4, 4)
+            p.setPen(Qt.NoPen)
+            p.setBrush(GREEN if on else (LINE if on is not None else dim(LINE, 120)))
+            p.drawRoundedRect(sw, 11, 11)
+            p.setBrush(PURE_W)
+            p.drawEllipse(QPointF(sw.right() - 11 if on else sw.x() + 11, sw.center().y()), 9, 9)
+            cy += 36
         # recent work files
         files = (t.get("files") or [])[:3]
         if files:
