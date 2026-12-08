@@ -27,6 +27,9 @@ from .tokens import Tokens
 from .today import Today, brain_note, set_night
 from .mail import Mail
 from .media import Media, Volume
+from .micmute import MicMute, hotkey_combo, pretty
+from .shelf import Shelf
+from .agenda import Agenda
 from .state import City, NotchState, Terminal, Track, load_sample
 from .weather import Weather, find_city
 from . import areas as area_cfg
@@ -207,6 +210,33 @@ class App:
         self.cap_hk.failed.connect(lambda m: log.warning("capture hotkey: %s", m))
         self.cap_hk.start()
         self.qt.aboutToQuit.connect(self.cap_hk.stop)
+        # Mic mute key, Ctrl+Alt+M mutes the default mic for every app (Dec 8)
+        self.mic = MicMute()
+        self.mic.changed.connect(lambda m: self.state.update(mic_muted=m))
+        self.mic.poll()
+        self.mic_timer = QTimer()                   # catches a mute from Windows or a keyboard key
+        self.mic_timer.timeout.connect(self.mic.poll)
+        self.mic_timer.start(3000)
+        self.dict.blocked = lambda: bool(self.state.d.mic_muted)
+        self.dict.refused.connect(self.win.mic_refused)
+        combo = hotkey_combo(self.cap.cfg, self.cap.cfg.get("hotkey", "alt+space"))
+        self.mic_hk = None
+        if combo:
+            self.win.mic_key = pretty(combo)
+            self.mic_hk = Hotkey(combo)
+            self.mic_hk.pressed.connect(self.toggle_mic)
+            self.mic_hk.failed.connect(lambda m: log.warning("mic mute hotkey: %s", m))
+            self.mic_hk.start()
+            self.qt.aboutToQuit.connect(self.mic_hk.stop)
+        # Shelf card, files dragged onto the notch, held by reference only (Dec 8)
+        self.shelf = Shelf()
+        self.shelf.changed.connect(lambda items: self.state.update(shelf=items))
+        self.shelf.refresh(force=True)
+        self.win.shelf.connect(self.on_shelf)
+        # Next calendar event on the Today card, only with calendar_file set (Dec 8)
+        self.cal_file = area_cfg.config_dir("calendar_file")
+        self.agenda = Agenda(self.cal_file)
+        self.agenda.changed.connect(lambda ev: self.state.update(agenda=ev))
         # Settings card, gear on the song card (Marcus Dec 6)
         self.win.cfg = self.cfg
         self.win.screen_label = self.screen_label
@@ -387,6 +417,8 @@ class App:
                 self.mail.dismiss(arg)
             elif kind == "compact":
                 self.compact_chat(arg)
+            elif kind == "calendar" and self.cal_file and self.cal_file.exists():
+                os.startfile(str(self.cal_file))
         except Exception:
             log.exception("act %s", kind)
 
@@ -520,6 +552,28 @@ class App:
         elif what == "undo":
             self.hand.undo(hid)
 
+    # ---- mic mute key and Shelf (Dec 8) ------------------------------------------
+    def toggle_mic(self):
+        new = self.mic.toggle()
+        if new is None:
+            self.win.show_toast("No microphone found", "warn")
+        else:
+            self.win.show_toast("Mic muted" if new else "Mic on", "mic" if new else "micon")
+
+    def on_shelf(self, kind, arg):
+        """add (paths), remove or open (one path) from the Shelf card."""
+        try:
+            if kind == "add":
+                msg = self.shelf.add(list(arg or []))
+                self.win.show_toast(msg, "warn" if "full" in msg or "fit" in msg else "ok")
+            elif kind == "remove":
+                self.shelf.remove(arg)
+            elif kind == "open" and os.path.exists(arg):
+                log.info("shelf open %s", Path(arg).suffix)
+                os.startfile(arg)
+        except Exception:
+            log.exception("shelf %s", kind)
+
     # ---- Send later (Dec 6) -------------------------------------------------
     def on_later_add(self, text, when, sid, name, editing=None):
         if editing and load_job(editing) and load_job(editing).get("status") == "waiting":
@@ -604,9 +658,9 @@ class App:
                 cfg["hide_after"] = next((s for s in steps if s > cur), steps[0])
                 cfg["auto_hide"] = True
             elif kind == "face":
-                faces = cfg.get("faces") or ["hand", "rem", "later", "today", "week"]
+                faces = cfg.get("faces") or ["hand", "rem", "later", "today", "week", "shelf"]
                 faces = [f for f in faces if f != val] if val in faces else faces + [val]
-                cfg["faces"] = [f for f in ("hand", "rem", "later", "today", "week") if f in faces]
+                cfg["faces"] = [f for f in ("hand", "rem", "later", "today", "week", "shelf") if f in faces]
             elif kind == "cdrm":
                 cds = self.win.set_countdowns()
                 i = int(val)

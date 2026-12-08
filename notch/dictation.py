@@ -96,6 +96,7 @@ class Dictation(QObject):
     caption = Signal(str)
     locked = Signal()
     finished = Signal(str)     # final text, "" when cancelled or empty
+    refused = Signal()         # Ctrl+Win while the mic is muted, the take did not start (Dec 8)
 
     def __init__(self, apps=("code.exe",)):
         super().__init__()
@@ -111,6 +112,7 @@ class Dictation(QObject):
         self.take = 0                    # id of the current take, old workers stop
         self.models = {}
         self.has_ask = lambda: False         # the app sets this
+        self.blocked = lambda: False         # True while the mic mute key has the mic off (Dec 8)
         self.parts, self.part_at, self.chunker = [], 0, None   # accurate text read so far
         self.part_lock = threading.Lock()
         self.busy_cut = None
@@ -208,8 +210,11 @@ class Dictation(QObject):
                     self.stop_next = True        # Ctrl+Win again ends a locked take
                     take = True
                 elif not self.active and (not self.apps or foreground_app() in self.apps):
-                    self._start()
-                    take = True
+                    if self.blocked():           # muted mic, say so, never unmute behind his back
+                        self.refused.emit()
+                    else:
+                        self._start()
+                        take = True
                 if take:
                     self._hide_win(vk in VK_WIN)
                     swallow = vk in VK_WIN

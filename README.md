@@ -69,6 +69,9 @@ Setup writes them to `capture_config.json` and adds a `## <Area>` heading to `Ta
 
 ## What's new
 
+- **Mic mute key.** Ctrl+Alt+M mutes your mic everywhere (Teams, Zoom, Discord). A red mic sits on the notch while you're muted, and dictation warns instead of recording. Change the key with `mic_mute_hotkey` in your config, or set it to `"off"`.
+- **Shelf.** Drag files from Explorer onto the notch to keep them handy, then drag them out into a folder, an email or a chat. The shelf only holds links, it never moves or deletes your files.
+- **Next event.** Point `calendar_file` in your config at a markdown calendar and the Today card shows your next event with a countdown. In the last 30 minutes it shows on the small notch too.
 - **Areas are yours.** Nothing about anyone's areas lives in the code anymore. They come from your config, and the setup step builds it with you (with help from your Claude if you like).
 - **One line install.** `install.ps1` plus a plain question setup. If the config is missing the notch still starts and the tray tells you to run setup.
 - **Works wherever you use Claude.** Terminal, VS Code, the desktop app's Code tab, or no Claude Code at all.

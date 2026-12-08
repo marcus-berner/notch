@@ -10,10 +10,10 @@ import random
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetricsF, QLinearGradient,
-                           QPainter, QPainterPath, QPen, QRadialGradient)
-from PySide6.QtWidgets import QWidget
+from PySide6.QtCore import QFileInfo, QMimeData, QPointF, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import (QColor, QCursor, QDrag, QFont, QFontMetricsF, QLinearGradient,
+                           QPainter, QPainterPath, QPen, QPixmap, QRadialGradient)
+from PySide6.QtWidgets import QApplication, QFileIconProvider, QWidget
 
 from . import areas as area_cfg
 
@@ -113,15 +113,20 @@ PILL ={"rest": (150, 36, 18), "open": (OPEN_W, OPEN_H_SONG, OPEN_PAD + ART_R),
         "hand": (OPEN_W, OPEN_H_EMPTY, OPEN_PAD + ART_R),
         "cover": (36, 36, 18), "talk": (340, 44, 22),
         "today": (OPEN_W, 0, OPEN_PAD + ART_R), "week": (OPEN_W, 0, OPEN_PAD + ART_R),
-        "rem": (320, 0, OPEN_PAD + ART_R), "later": (320, 0, OPEN_PAD + ART_R), "set": (300, 0, OPEN_PAD + ART_R)}
-FACES = ("song", "hand", "rem", "later", "today", "week")   # pages of the card, swipe or dots (rem added Dec 6)
-CARDS = ("open", "hand", "rem", "later", "today", "week", "set")
-CLOSED = ("rest", "cover", "talk", "capdone", "dots", "alert", "mail")   # small pill shapes   # pill modes that are an open card
+        "rem": (320, 0, OPEN_PAD + ART_R), "later": (320, 0, OPEN_PAD + ART_R), "set": (300, 0, OPEN_PAD + ART_R),
+        "shelf": (300, 0, OPEN_PAD + ART_R), "toast": (150, 36, 18)}
+FACES = ("song", "hand", "rem", "later", "today", "week", "shelf")   # pages of the card, swipe or dots (rem Dec 6, shelf Dec 8)
+CARDS = ("open", "hand", "rem", "later", "today", "week", "shelf", "set")
+CLOSED = ("rest", "cover", "talk", "capdone", "dots", "alert", "mail", "toast")   # small pill shapes   # pill modes that are an open card
 REM_W, REM_ROW, REM_CAP = 320, 24, 22
 SET_W, SET_ROW, SET_TILE = 300, 28, 52    # Settings card, gear on the song card (Marcus Dec 6)     # Reminders card, next to Handoffs (Marcus Dec 6)
 REM_MAX = {"due": 4, "tasks": 3, "coming": 2}   # rows shown per list, the caption has the full count
 REM_FLASH = 5.0      # seconds the Done or Tomorrow line with Undo stays
 BUBBLE_MAIL = (190, 36, 18)
+SHELF_W, SHELF_ROW = 300, 22   # Shelf card, files dragged onto the notch (Dec 8)
+TOAST_FOR = 1.8                # seconds a toast like "Mic muted" stays on the pill
+AGENDA_ROW = 40                # next calendar event row on the Today card (Dec 8)
+SOON_MIN = 30                  # the closed pill shows the countdown this many minutes before
 BUBBLE_ALERT = (170, 36, 18)
 MAIL_X = 22     # dismiss x on the mail chip (Marcus Dec 7)
 ASK_W, ASK_H = 380, 128
@@ -334,6 +339,7 @@ class NotchWindow(QWidget):
     rem = Signal(str, object)    # tick, snooze or undo plus the reminder or task dict (Dec 6)
     setting = Signal(str, object)   # a change on the Settings card, app.py saves it (Dec 6)
     later = Signal(str, str)     # edit, cancel, now or open plus a Send later job id (Dec 6)
+    shelf = Signal(str, object)  # add (list of paths), remove or open (one path), Shelf card (Dec 8)
 
     def __init__(self, state):
         super().__init__(None)
@@ -387,6 +393,12 @@ class NotchWindow(QWidget):
         self.confetti = []                 # falling pieces, each a dict (Dec 6)
         self.party = None                  # (banner text, start time) while it plays
         self.startup_on = lambda: False
+        self.toast = None                  # (text, kind, time), "Mic muted" and shelf lines (Dec 8)
+        self.drop_in = False               # files being dragged over the notch
+        self.shelf_press = None            # (row, press point) until it turns into a drag or a click
+        self.icons = {}                    # path to its Windows file icon, 16 px
+        self.mic_key = "Ctrl+Alt+M"        # set by app.py, named in the muted toast
+        self.setAcceptDrops(True)
 
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.PreciseTimer)
@@ -548,7 +560,7 @@ class NotchWindow(QWidget):
             self.timer.start(16)
             return
         card = {"hand": "hand", "rem": "rem", "later": "later", "today": "today", "week": "week",
-                "set": "set"}.get(self.face, "open")
+                "shelf": "shelf", "set": "set"}.get(self.face, "open")
         if d.asks and not d.dictating:
             pm = card if self.hover == "pill" else "rest"
             bm = "ask"
@@ -567,6 +579,8 @@ class NotchWindow(QWidget):
             pm, bm = "rest", ("alert" if needs else "mail" if d.mails else "dots") if (has_bubble or d.mails) else None
         if self.hover != "bubble":
             self.bub_face = "list"
+        if pm == "rest" and self.toast_on():      # "Mic muted" and shelf lines (Dec 8)
+            pm = "toast"
         if pm not in CARDS:           # closed card starts on the song side again
             self.face, self.open_area, self.sound_open = "song", None, False
             self.set_page = None
@@ -590,6 +604,10 @@ class NotchWindow(QWidget):
             h = self.later_layout()[0]
         if pm == "set":
             h = self.set_h()
+        if pm == "shelf":
+            h = self.shelf_h()
+        if pm == "toast":
+            w = self.chip_w(self.toast[0]) + 4
         if pm == "talk":
             w = 380
         if pm == "rest" and d.track.title:
@@ -597,6 +615,8 @@ class NotchWindow(QWidget):
             w = max(96, min(190, 38 + tw + 16))      # fits the title, no dead space (audit)
         if pm == "rest" and not d.track.title:
             w, h, r = 36, 36, 18          # nothing playing, just the Spotify logo (Dec 4)
+        if pm == "rest":
+            w += self.rest_extra()        # muted mic and a meeting soon sit at the right end (Dec 8)
         self.pill.target(w, h, r)
         self.pill.set_mode(pm)
         if just_opened:          # after set_mode, so the volume update cannot loop back here
@@ -742,7 +762,9 @@ class NotchWindow(QWidget):
             self.last_near = now
         capping = bool(self.cap and self.cap.active)
         hide_after = self.cfg.get("hide_after", HIDE_AFTER) if self.cfg.get("auto_hide", True) else 1e9
-        want = talking or alert or capping or (now - self.last_near) < hide_after
+        # a muted mic stays on screen like a recording light, toasts and drops show too (Dec 8)
+        held = bool(self.state.d.mic_muted) or self.toast_on() or self.drop_in
+        want = talking or alert or capping or held or (now - self.last_near) < hide_after
         self.shown.t = 1.0 if want else 0.0
         self.shown.step(dt)
         self.set_click_through(self.shown.v < 0.05 and not self.state.d.asks)
@@ -813,7 +835,7 @@ class NotchWindow(QWidget):
             new = "pill"
         elif on > 0.5 and br.adjusted(-4, -TOP, 4, 4).contains(pt):
             new = "bubble"
-        if self.dragging:
+        if self.dragging or self.drop_in:
             new = "pill"
         if new is None and self.hover is not None:
             if self.left_at == 0.0:
@@ -901,6 +923,9 @@ class NotchWindow(QWidget):
             for name, r in self.buttons.items():
                 exact = ":" in name or name == "undo"      # card rows sit close, no slack
                 if (r if exact else r.adjusted(-6, -6, 6, 6)).contains(pos):
+                    if name.startswith("shelf:"):     # a drag out or a click, decided on move or release
+                        self.shelf_press = (int(name[6:]), QPointF(pos))
+                        return
                     self.press(name)
                     return
 
@@ -953,6 +978,13 @@ class NotchWindow(QWidget):
                 line = self.rem_items[i]["line"]
                 self.rem_open = None if self.rem_open == line else line
                 self.relayout()
+        elif name.startswith("shelfx:"):          # x takes it off the shelf, the file stays (Dec 8)
+            items = self.state.d.shelf or []
+            i = int(name[7:])
+            if i < len(items):
+                self.shelf.emit("remove", items[i]["path"])
+        elif name == "agenda":
+            self.act.emit("calendar", "")
         elif name.startswith(("ledit:", "lcancel:", "lnow:", "lopen:")):    # Later card (Dec 6)
             kind, jid = name.split(":", 1)
             self.later.emit(kind[1:], jid)
@@ -1013,9 +1045,20 @@ class NotchWindow(QWidget):
     def mouseMoveEvent(self, e):
         if self.dragging:
             self.set_volume_at(e.position().x())
+        if self.shelf_press and e.buttons() & Qt.LeftButton:
+            i, at = self.shelf_press
+            if (e.position() - at).manhattanLength() >= QApplication.startDragDistance():
+                self.shelf_press = None
+                self.drag_out(i)
 
     def mouseReleaseEvent(self, e):
         self.dragging = False
+        if self.shelf_press:                  # a plain click opens the file
+            i = self.shelf_press[0]
+            self.shelf_press = None
+            items = self.state.d.shelf or []
+            if i < len(items) and not items[i].get("missing"):
+                self.shelf.emit("open", items[i]["path"])
 
     def set_volume_at(self, px):
         r = self.slider
@@ -1106,7 +1149,9 @@ class NotchWindow(QWidget):
     def draw_pill(self, p, mode, r):
         d = self.state.d
         x, y = r.x(), r.y()
-        badge = 0
+        badge = self.rest_extra() if mode == "rest" else 0
+        if mode == "rest" and badge:
+            self.draw_rest_extra(p, r)
         if mode == "rest" and not d.track.title:
             self.spotify_logo(p, QRectF(x + 7, y + 7, 22, 22))
         elif mode == "rest":
@@ -1114,6 +1159,11 @@ class NotchWindow(QWidget):
             p.setFont(font(12, QFont.Bold))
             p.setPen(WHITE)
             self.text(p, QRectF(x + 38, y, r.width() - 38 - 14 - badge, 36), d.track.title or "Nothing playing")
+        elif mode == "toast":
+            self.draw_toast(p, r)
+        elif mode == "shelf":
+            self.draw_shelf(p, r)
+            self.draw_foot(p, r, "shelf")
         elif mode == "cover":
             self.art(p, QRectF(x + 7, y + 7, 22, 22), 7)
         elif mode == "open":
@@ -2087,6 +2137,7 @@ class NotchWindow(QWidget):
         files = len(t.get("files", [])[:3])
         rows = -(-len(t.get("countdowns", [])) // 3) or 1
         extra = (36 if t.get("journal", {}) is not None else 0) + (36 if t.get("night_row", True) else 0)
+        extra += AGENDA_ROW if self.state.d.agenda is not None else 0     # next event row (Dec 8)
         return OPEN_PAD + 28 + rows * CD_ROW + 6 + extra + (22 + files * 24 if files else 0) + FOOT + 12
 
     def draw_today(self, p, r):
@@ -2106,6 +2157,11 @@ class NotchWindow(QWidget):
         p.drawText(QRectF(x + W - P - 120, y + P - 4, 120, 22), Qt.AlignVCenter | Qt.AlignRight,
                    f"{td:%a %b} {td.day}")
         cy = y + P + 28
+        # next calendar event and its countdown, only with calendar_file set (Dec 8)
+        ev = self.state.d.agenda
+        if ev is not None:
+            self.draw_agenda(p, ev, QRectF(x + P - 6, cy - 4, W - P * 2 + 12, AGENDA_ROW - 6), m)
+            cy += AGENDA_ROW
         # countdowns, every big moment ahead, 3 across like Apple widgets (Marcus Dec 5)
         cds = t.get("countdowns") or []
         colw = (W - P * 2) / 3
@@ -2188,6 +2244,291 @@ class NotchWindow(QWidget):
                 self.text(p, QRectF(x + P + 16, cy, W - P * 2 - 16, 24), name.rsplit(".", 1)[0])
                 cy += 24
 
+    # ---- next calendar event (Dec 8) -------------------------------------------
+    def draw_agenda(self, p, ev, rr, m):
+        """Title on top, time and countdown under it. Click opens the calendar file."""
+        from datetime import datetime
+        from .agenda import when
+        self.buttons["agenda"] = rr
+        if rr.contains(m):
+            p.setPen(Qt.NoPen)
+            p.setBrush(tint(22))
+            p.drawRoundedRect(rr, 8, 8)
+        now = datetime.now()
+        soon = not ev.all_day and (ev.start - now).total_seconds() <= SOON_MIN * 60
+        p.setPen(Qt.NoPen)
+        p.setBrush(GREEN if soon else BLUE)
+        p.drawEllipse(QPointF(rr.x() + 10, rr.y() + 11), 3.5, 3.5)
+        p.setPen(WHITE)
+        p.setFont(font(12, QFont.Bold))
+        self.text(p, QRectF(rr.x() + 20, rr.y() + 2, rr.width() - 26, 18), ev.title)
+        p.setPen(GREEN if soon else MUTED)
+        p.setFont(font(11))
+        self.text(p, QRectF(rr.x() + 20, rr.y() + 18, rr.width() - 26, 16), when(ev, now))
+
+    def soon_text(self):
+        """Countdown for the closed pill, only in the last SOON_MIN minutes."""
+        ev = self.state.d.agenda
+        if ev is None or ev.all_day:
+            return ""
+        from datetime import datetime
+        from .agenda import countdown
+        now = datetime.now()
+        secs = (ev.start - now).total_seconds()
+        return countdown(ev, now) if 0 < secs <= SOON_MIN * 60 else ""
+
+    # ---- mic mute pill and toasts (Dec 8) ----------------------------------------
+    def rest_extra(self):
+        """Room at the right end of the closed pill for the meeting countdown and the muted mic."""
+        w, s = 0, self.soon_text()
+        if s:
+            w += QFontMetricsF(font(12, QFont.Bold)).horizontalAdvance(s) + 10
+        if self.state.d.mic_muted:
+            w += 24
+        return w
+
+    def draw_rest_extra(self, p, r):
+        right = r.right() - 10
+        if self.state.d.mic_muted:
+            self.mic_off(p, QRectF(right - 16, r.center().y() - 8, 16, 16))
+            right -= 22
+        s = self.soon_text()
+        if s:
+            p.setFont(font(12, QFont.Bold))
+            p.setPen(YELLOW)
+            tw = QFontMetricsF(p.font()).horizontalAdvance(s)
+            p.drawText(QRectF(right - tw - 2, r.y(), tw + 4, 36), Qt.AlignVCenter | Qt.AlignRight, s)
+
+    def mic_off(self, p, r, col=None):
+        """Red mic with a slash through it."""
+        col = col or RED
+        p.save()
+        self.mic(p, r.adjusted(3, 0, -3, 0), col)
+        p.setPen(QPen(BLACK, 4, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(r.x() + 1, r.y() + 1), QPointF(r.right() - 1, r.bottom() - 1))
+        p.setPen(QPen(col, 1.8, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(r.x() + 1, r.y() + 1), QPointF(r.right() - 1, r.bottom() - 1))
+        p.restore()
+
+    def toast_on(self):
+        return bool(self.toast) and time.monotonic() - self.toast[2] < TOAST_FOR
+
+    def show_toast(self, text, kind="ok"):
+        """A short line on the closed pill, like Mic muted. kind is mic, micon, ok or warn."""
+        if not text:
+            return
+        self.toast = (text, kind, time.monotonic())
+        self.last_near = time.monotonic()
+        self.relayout()
+        QTimer.singleShot(int(TOAST_FOR * 1000) + 60, self.relayout)
+
+    def mic_refused(self):
+        """Ctrl+Win while muted. Dictation did not start, say why."""
+        self.show_toast(f"Mic muted, {self.mic_key} turns it on", "mic")
+
+    def draw_toast(self, p, r):
+        if not self.toast:
+            return
+        msg, kind = self.toast[0], self.toast[1]
+        p.setFont(font(12, QFont.Bold))
+        tw = QFontMetricsF(p.font()).horizontalAdvance(msg)
+        x0 = r.center().x() - (tw + 22) / 2
+        cy = r.center().y()
+        if kind in ("mic", "micon"):
+            ir = QRectF(x0, cy - 8, 14, 16)
+            if kind == "mic":
+                self.mic_off(p, ir)
+            else:
+                p.save()
+                self.mic(p, ir.adjusted(2, 0, -2, 0), GREEN)
+                p.restore()
+        else:
+            pen = QPen(GREEN if kind == "ok" else YELLOW, 2.4)
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            p.setPen(pen)
+            if kind == "ok":
+                path = QPainterPath()
+                path.moveTo(x0 + 1, cy)
+                path.lineTo(x0 + 5, cy + 4)
+                path.lineTo(x0 + 13, cy - 5)
+                p.drawPath(path)
+            else:
+                p.drawLine(QPointF(x0 + 6, cy - 6), QPointF(x0 + 6, cy + 1))
+                p.drawPoint(QPointF(x0 + 6, cy + 5))
+        p.setFont(font(12, QFont.Bold))
+        p.setPen(WHITE)
+        p.drawText(QRectF(x0 + 22, r.y(), tw + 4, r.height()), Qt.AlignVCenter | Qt.AlignLeft, msg)
+
+    # ---- Shelf card, files held by reference (Dec 8) ------------------------------
+    def shelf_h(self):
+        n = len(self.state.d.shelf or [])
+        return OPEN_PAD + 30 + (n * SHELF_ROW if n else 44) + 6 + FOOT + 12
+
+    def file_icon(self, path, size=16):
+        """The Windows icon for a file or folder, kept after the first look."""
+        key = (path, size)
+        if key not in self.icons:
+            try:
+                if not hasattr(self, "_icon_maker"):
+                    self._icon_maker = QFileIconProvider()
+                self.icons[key] = self._icon_maker.icon(QFileInfo(path)).pixmap(size, size)
+            except Exception:
+                self.icons[key] = None
+        return self.icons[key]
+
+    def draw_shelf(self, p, r):
+        """Shelf card. Rows of held files, drag one out to drop it anywhere,
+        click to open, x takes it off the shelf. Missing files are grey."""
+        self.buttons, self.slider = {}, None
+        items = self.state.d.shelf or []
+        x, y, W, P = r.x(), r.y(), SHELF_W, OPEN_PAD
+        m = QPointF(self.mapFromGlobal(QCursor.pos()))
+        p.setPen(WHITE)
+        p.setFont(font(14, QFont.Bold))
+        p.drawText(QRectF(x + P, y + P - 4, 120, 22), Qt.AlignVCenter, "Shelf")
+        note = self.toast[0] if self.toast_on() and self.toast[1] in ("ok", "warn") else ""
+        if items:
+            nw = QFontMetricsF(p.font()).horizontalAdvance("Shelf")
+            self.badge(p, x + P + nw + 8, y + P + 7, str(len(items)), left=True)
+        if items or note:                     # the last add or a full shelf shows here (Dec 8)
+            p.setPen((GREEN if self.toast[1] == "ok" else YELLOW) if note else SECONDARY)
+            p.setFont(font(11))
+            self.text_right(p, QRectF(x + W - P - 170, y + P - 4, 170, 22), note or "Drag out to use")
+        top = y + P + 30
+        area = QRectF(x + P - 6, top - 2, W - P * 2 + 12, (len(items) * SHELF_ROW if items else 44) + 4)
+        if self.drop_in:
+            pen = QPen(BLUE, 1.6, Qt.DashLine)
+            p.setPen(pen)
+            p.setBrush(dim(BLUE, 30))
+            p.drawRoundedRect(area, 9, 9)
+        if not items:
+            p.setPen(WHITE if self.drop_in else MUTED)
+            p.setFont(font(12))
+            p.drawText(area, Qt.AlignCenter, "Drop to hold it here" if self.drop_in
+                       else "Drag files onto the notch to hold them")
+            return
+        for i, it in enumerate(items):
+            ry = top + i * SHELF_ROW
+            if ry + SHELF_ROW > r.bottom() - FOOT:          # still growing
+                break
+            rect = QRectF(x + P - 6, ry, W - P * 2 + 12, SHELF_ROW)
+            xr = QRectF(rect.right() - 24, ry + 2, 18, 18)
+            self.buttons[f"shelfx:{i}"] = xr.adjusted(-2, -2, 2, 2)    # before the row, it sits inside it
+            self.buttons[f"shelf:{i}"] = rect
+            hov = rect.contains(m) and not self.drop_in
+            missing = it.get("missing")
+            if hov:
+                p.setPen(Qt.NoPen)
+                p.setBrush(tint(22))
+                p.drawRoundedRect(rect, 7, 7)
+            pm = self.file_icon(it["path"])
+            ir = QRectF(x + P, ry + 3, 16, 16)
+            p.save()
+            if missing:
+                p.setOpacity(p.opacity() * 0.35)
+            if pm is not None and not pm.isNull():
+                p.drawPixmap(ir, pm, QRectF(pm.rect()))
+            else:
+                p.setPen(Qt.NoPen)
+                p.setBrush(GREY)
+                p.drawRoundedRect(ir.adjusted(3, 1, -3, -1), 2, 2)
+            p.restore()
+            tail = 0
+            if missing:
+                p.setFont(font(11))
+                p.setPen(GREY)
+                tail = QFontMetricsF(p.font()).horizontalAdvance("missing") + 8
+                p.drawText(QRectF(xr.x() - tail, ry, tail, SHELF_ROW), Qt.AlignVCenter, "missing")
+            p.setPen(GREY if missing else (WHITE if hov else MUTED))
+            p.setFont(font(12))
+            self.text(p, QRectF(x + P + 24, ry, xr.x() - (x + P + 24) - tail - 4, SHELF_ROW), it.get("name", ""))
+            if hov:
+                xh = xr.adjusted(-2, -2, 2, 2).contains(m)
+                p.setPen(Qt.NoPen)
+                p.setBrush(RED if xh else FILL)
+                p.drawEllipse(xr.adjusted(2, 2, -2, -2))
+                c0 = xr.center()
+                p.setPen(QPen(PURE_W if xh else MUTED, 1.5, Qt.SolidLine, Qt.RoundCap))
+                p.drawLine(QPointF(c0.x() - 3, c0.y() - 3), QPointF(c0.x() + 3, c0.y() + 3))
+                p.drawLine(QPointF(c0.x() + 3, c0.y() - 3), QPointF(c0.x() - 3, c0.y() + 3))
+
+    def drag_out(self, i):
+        """A real file drag (the path as a file link), so Explorer, mail and
+        Teams take it like a file from Explorer. Copy or link only, never move,
+        so the file always stays where it is."""
+        items = self.state.d.shelf or []
+        if i >= len(items):
+            return
+        it = items[i]
+        if it.get("missing") or not os.path.exists(it["path"]):
+            self.show_toast("File not found", "warn")
+            return
+        md = QMimeData()
+        md.setUrls([QUrl.fromLocalFile(it["path"])])
+        drag = QDrag(self)
+        drag.setMimeData(md)
+        pm = self.file_icon(it["path"], 32)
+        if pm is not None and not pm.isNull():
+            drag.setPixmap(pm)
+        log.info("shelf drag out")
+        drag.exec(Qt.CopyAction | Qt.LinkAction, Qt.CopyAction)
+
+    @staticmethod
+    def drop_paths(md):
+        if not md or not md.hasUrls():
+            return []
+        return [u.toLocalFile() for u in md.urls() if u.isLocalFile() and u.toLocalFile()]
+
+    @staticmethod
+    def drop_action(e):
+        """Link, else copy. Never move, so Explorer never takes the file away."""
+        acts = e.possibleActions()
+        if acts & Qt.LinkAction:
+            return Qt.LinkAction
+        if acts & Qt.CopyAction:
+            return Qt.CopyAction
+        return None
+
+    def dragEnterEvent(self, e):
+        act = self.drop_action(e)
+        if e.source() is self or act is None or not self.drop_paths(e.mimeData()) or (self.cap and self.cap.active):
+            e.ignore()
+            return
+        e.setDropAction(act)
+        e.accept()
+        self.drop_in = True
+        self.last_near = time.monotonic()
+        self.hover = "pill"
+        if self.face != "shelf":
+            self.flip("shelf")
+        else:
+            self.relayout()
+
+    def dragMoveEvent(self, e):
+        act = self.drop_action(e)
+        if not self.drop_in or act is None:
+            e.ignore()
+            return
+        e.setDropAction(act)
+        e.accept()
+
+    def dragLeaveEvent(self, e):
+        self.drop_in = False
+        self.relayout()
+
+    def dropEvent(self, e):
+        act = self.drop_action(e)
+        paths = self.drop_paths(e.mimeData())
+        self.drop_in = False
+        if act is None or not paths:
+            e.ignore()
+            self.relayout()
+            return
+        e.setDropAction(act)
+        e.accept()
+        self.shelf.emit("add", paths)
+        self.relayout()
     # ---- settings card, the gear on the song card flips to it (Marcus Dec 6) ----
     def faces(self):
         """Card pages in order, the ones turned off in Settings left out."""
@@ -2207,7 +2548,7 @@ class NotchWindow(QWidget):
         if self.set_page == "cd":
             return P + 34 + (len(self.set_countdowns()) + 1) * SET_ROW + 8 + P
         if self.set_page == "cards":
-            return P + 34 + 4 * SET_ROW + 8 + P
+            return P + 34 + (len(FACES) - 1) * SET_ROW + 8 + P
         return P + 24 + 28 + 10 + SET_TILE * 2 + 8 + 10 + 5 * SET_ROW + 8
 
     def gear(self, p, r, col):
@@ -2420,7 +2761,8 @@ class NotchWindow(QWidget):
             p.setFont(font(12, QFont.Bold))
             p.drawText(ar, Qt.AlignVCenter, "+  Add countdown")
         elif page == "cards":
-            names = {"hand": "Handoffs", "rem": "Reminders", "later": "Later", "today": "Today", "week": "Week"}
+            names = {"hand": "Handoffs", "rem": "Reminders", "later": "Later", "today": "Today", "week": "Week",
+                     "shelf": "Shelf"}
             on = self.faces()
             for i, f in enumerate(FACES[1:]):
                 rr = QRectF(x + P, ry + i * SET_ROW, W - P * 2, SET_ROW)

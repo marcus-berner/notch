@@ -56,6 +56,9 @@ class Data:
     brain_armed: bool = False                      # next dictation goes to the Brain inbox
     reminders: dict = field(default_factory=dict)  # Reminders card, from reminders.py (Dec 6)
     later: dict = field(default_factory=dict)      # Later card, from later.py (Send later, Dec 6)
+    mic_muted: bool = False                        # mic mute key has the mic off (Dec 8)
+    shelf: list = field(default_factory=list)      # Shelf card items, from shelf.py (Dec 8)
+    agenda: object = None                          # next calendar event, agenda.Event or None (Dec 8)
 
 
 class NotchState(QObject):

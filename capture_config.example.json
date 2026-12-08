@@ -18,5 +18,7 @@
   },
   "default_area": "life",
   "source_tag": "via notch",
-  "log_suffix": ""
+  "log_suffix": "",
+  "calendar_file": "",
+  "mic_mute_hotkey": "ctrl+alt+m"
 }
