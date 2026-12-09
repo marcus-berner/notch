@@ -141,6 +141,7 @@ class KeyCatcher(QWidget):
             return
         k, mods = e.key(), e.modifiers()
         ctrl = bool(mods & Qt.ControlModifier)
+        shift = bool(mods & Qt.ShiftModifier)
         if k == Qt.Key_Escape:
             self.close_card()
             return
@@ -158,8 +159,8 @@ class KeyCatcher(QWidget):
             if r == "inbox" and self.inbox is not None:
                 c.mode = "inbox"
                 self.inbox.load()
-        elif c.is_later() and k in (Qt.Key_Left, Qt.Key_Right):      # quick times (Dec 6)
-            c.later_move(-1 if k == Qt.Key_Left else 1)
+        elif c.is_later() and k in (Qt.Key_Left, Qt.Key_Right) and not (ctrl or shift):
+            c.later_move(-1 if k == Qt.Key_Left else 1)               # quick times (Dec 6)
         elif c.is_later() and k in (Qt.Key_Up, Qt.Key_Down, Qt.Key_Tab, Qt.Key_Backtab):
             c.later_chat_move(-1 if k in (Qt.Key_Up, Qt.Key_Backtab) else 1)
         elif k == Qt.Key_Tab or k == Qt.Key_Backtab:
@@ -167,23 +168,30 @@ class KeyCatcher(QWidget):
         elif k == Qt.Key_Backspace:
             c.backspace(word=ctrl)
         elif k == Qt.Key_Delete:
-            c.delete()
-        elif k == Qt.Key_Left:
-            c.move(-1)
+            c.delete(word=ctrl)
+        elif k == Qt.Key_Left:            # Shift selects, Ctrl jumps a word (Dec 8)
+            c.move(-1, select=shift, word=ctrl)
         elif k == Qt.Key_Right:
-            c.move(1)
+            c.move(1, select=shift, word=ctrl)
         elif k == Qt.Key_Home:
-            c.move(0, home=True)
+            c.move(0, home=True, select=shift)
         elif k == Qt.Key_End:
-            c.move(0, end=True)
+            c.move(0, end=True, select=shift)
         elif k == Qt.Key_Down:
             c.select_row(1)
         elif k == Qt.Key_Up:
             c.select_row(-1)
         elif ctrl and k == Qt.Key_V:
             c.insert(QGuiApplication.clipboard().text())
-        elif ctrl and k == Qt.Key_A:
-            c.move(0, end=True)
+        elif ctrl and k == Qt.Key_A:          # select all (Dec 8, was jump to end)
+            c.select_all()
+        elif ctrl and k == Qt.Key_C:
+            if c.selected_text():
+                QGuiApplication.clipboard().setText(c.selected_text())
+        elif ctrl and k == Qt.Key_X:
+            t = c.cut()
+            if t:
+                QGuiApplication.clipboard().setText(t)
         elif ctrl and k == Qt.Key_U:          # clear the line
             c.reset()
             c.active = True

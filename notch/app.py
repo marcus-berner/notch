@@ -156,7 +156,8 @@ class App:
         self.weather = Weather(self.cfg.get("cities"))
         self.weather.changed.connect(self.on_weather)
         self.claude = Claude()
-        self.claude.changed.connect(lambda ts, pct: self.state.update(terminals=ts, session_pct=pct))
+        self.claude.changed.connect(lambda ts, pct, u: self.state.update(terminals=ts, session_pct=pct,
+                                                                          usage=u))
         self.win.seen.connect(self.claude.mark_seen)
         self.claude.asks_changed.connect(lambda a: self.state.update(asks=a))
         self.claude.last = self.claude.last_asks = None

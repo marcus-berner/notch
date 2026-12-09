@@ -63,6 +63,7 @@ class Capture:
     def reset(self):
         self.text = ""
         self.cursor = 0
+        self.anchor = None        # selection start, None when nothing is selected (Dec 8)
         self.area_override = None
         self.plan: Plan = parse("", self.brain.areas)
         self.dupe: Match | None = None
@@ -154,7 +155,7 @@ class Capture:
 
     def prefill(self, s: str):
         """Open with words already typed, the Settings card uses it (Dec 6)."""
-        self.text, self.cursor = s, len(s)
+        self.text, self.cursor, self.anchor = s, len(s), None
         self._changed()
 
     def setting_cmd(self):
@@ -266,37 +267,124 @@ class Capture:
                      if self.plan.kind == "search" and len(self.text.strip()) > 1 and not self.setting_cmd() else [])
         self.sel = 0
 
+    # selection (Marcus Dec 8, select words and fix the middle of a line).
+    # anchor is where the selection started, the cursor is the other end.
+    def selection(self) -> tuple[int, int] | None:
+        a = getattr(self, "anchor", None)
+        if a is None or a == self.cursor:
+            return None
+        return (min(a, self.cursor), max(a, self.cursor))
+
+    def selected_text(self) -> str:
+        s = self.selection()
+        return self.text[s[0]:s[1]] if s else ""
+
+    def _drop_selection(self) -> bool:
+        """Delete the selected words. True when something was selected."""
+        s = self.selection()
+        self.anchor = None
+        if not s:
+            return False
+        self.text = self.text[:s[0]] + self.text[s[1]:]
+        self.cursor = s[0]
+        return True
+
     def insert(self, s: str):
         s = s.replace("\r", " ").replace("\n", " ")
+        self._drop_selection()                      # typing replaces the selection
         self.text = self.text[:self.cursor] + s + self.text[self.cursor:]
         self.cursor += len(s)
         self._changed()
 
+    def word_start(self, i: int) -> int:
+        while i > 0 and self.text[i - 1] == " ":
+            i -= 1
+        while i > 0 and self.text[i - 1] != " ":
+            i -= 1
+        return i
+
+    def word_end(self, i: int) -> int:
+        n = len(self.text)
+        while i < n and self.text[i] == " ":
+            i += 1
+        while i < n and self.text[i] != " ":
+            i += 1
+        return i
+
     def backspace(self, word=False):
+        if self._drop_selection():
+            self._changed()
+            return
         if self.cursor == 0:
             return
-        start = self.cursor - 1
-        if word:
-            while start > 0 and self.text[start - 1] == " ":
-                start -= 1
-            while start > 0 and self.text[start - 1] != " ":
-                start -= 1
+        start = self.word_start(self.cursor) if word else self.cursor - 1
         self.text = self.text[:start] + self.text[self.cursor:]
         self.cursor = start
         self._changed()
 
-    def delete(self):
+    def delete(self, word=False):
+        if self._drop_selection():
+            self._changed()
+            return
         if self.cursor < len(self.text):
-            self.text = self.text[:self.cursor] + self.text[self.cursor + 1:]
+            end = self.word_end(self.cursor) if word else self.cursor + 1
+            self.text = self.text[:self.cursor] + self.text[end:]
             self._changed()
 
-    def move(self, step: int, home=False, end=False):
+    def move(self, step: int, home=False, end=False, select=False, word=False):
+        """Arrow keys. select (Shift) grows the selection, word (Ctrl) jumps a word.
+        Without Shift, Left or Right on a selection lands on its edge."""
+        s = self.selection()
+        if select:
+            if getattr(self, "anchor", None) is None:
+                self.anchor = self.cursor
+        else:
+            self.anchor = None
+            if s and not (home or end or word):
+                self.cursor = s[0] if step < 0 else s[1]
+                return
         if home:
             self.cursor = 0
         elif end:
             self.cursor = len(self.text)
+        elif word:
+            self.cursor = self.word_start(self.cursor) if step < 0 else self.word_end(self.cursor)
         else:
             self.cursor = max(0, min(len(self.text), self.cursor + step))
+
+    def select_all(self):
+        self.anchor, self.cursor = 0, len(self.text)
+
+    def place(self, i: int, select=False):
+        """Mouse. A click puts the cursor at i, a drag (select) grows the selection."""
+        i = max(0, min(len(self.text), i))
+        if select:
+            if getattr(self, "anchor", None) is None:
+                self.anchor = self.cursor
+        else:
+            self.anchor = None
+        self.cursor = i
+
+    def select_word(self, i: int):
+        """Double click selects the word under the mouse."""
+        i = max(0, min(len(self.text), i))
+        if i < len(self.text) and self.text[i] == " ":
+            self.anchor, self.cursor = i, i
+            return
+        a = i
+        while a > 0 and self.text[a - 1] != " ":
+            a -= 1
+        b = i
+        while b < len(self.text) and self.text[b] != " ":
+            b += 1
+        self.anchor, self.cursor = a, b
+
+    def cut(self) -> str:
+        t = self.selected_text()
+        if t:
+            self._drop_selection()
+            self._changed()
+        return t
 
     def select_row(self, step: int):
         n = len(self.rows())

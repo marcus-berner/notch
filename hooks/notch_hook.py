@@ -191,9 +191,13 @@ def main():
     TERMS.mkdir(parents=True, exist_ok=True)
 
     if event == "statusline":
-        five = ((data.get("rate_limits") or {}).get("five_hour") or {}).get("used_percentage")
-        if five is not None:
-            (DIR / "session.json").write_text(json.dumps({"pct": five, "t": time.time()}), "utf-8")
+        rl = data.get("rate_limits") or {}
+        fh, wk = rl.get("five_hour") or {}, rl.get("seven_day") or {}
+        five = fh.get("used_percentage")
+        if five is not None:     # reset and week too, the notch's Claude Code card shows them (Dec 8)
+            (DIR / "session.json").write_text(json.dumps({
+                "pct": five, "reset": fh.get("resets_at"), "week": wk.get("used_percentage"),
+                "t": time.time()}), "utf-8")
             sys.stdout.write(f"Session {round(five)}%")
         return
 

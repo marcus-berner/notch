@@ -160,6 +160,7 @@ ASK_W, ASK_H = 380, 128
 BUBBLE_LIST_W, LIST_ROW, LIST_HEAD, LIST_PAD = 360, 40, 44, 20
 LIST_MAX_ROWS = 5   # was 6, room for the token strip (Dec 5)
 TOKENS_H = 40       # token strip under the terminal list (Marcus Dec 5)
+USAGE_H = 22        # session %, reset time and week % under the Claude Code title (Marcus Dec 8)
 CD_ROW = 44         # one row of countdowns on the Today card (Marcus Dec 5)
 STATS_W, STATS_H = 400, 300   # token stats card, wide for the heatmap (Marcus Dec 5)
 CAP_W, CAP_ROW = 460, 30      # Brain capture card, Alt+Space (Marcus picked design 2 Card, Dec 5)
@@ -670,7 +671,7 @@ class NotchWindow(QWidget):
         elif bm == "list":
             rows = min(len(d.terminals), LIST_MAX_ROWS)
             extra = TOKENS_H + FOOT + 4 if d.tokens else 0      # token strip and page dots (Dec 5)
-            self.bub.target(BUBBLE_LIST_W, LIST_HEAD + rows * LIST_ROW + 12 + extra, 28)
+            self.bub.target(BUBBLE_LIST_W, self.list_head() + rows * LIST_ROW + 12 + extra, 28)
         elif bm == "stats":
             self.bub.target(STATS_W, STATS_H, 28)
         if bm:
@@ -715,6 +716,43 @@ class NotchWindow(QWidget):
 
     def pct_gap(self):
         return 8 if self.pct_text() and self.bubble_dots() else 0
+
+    # -- usage line under the Claude Code title (Marcus Dec 8)
+    def list_head(self):
+        return LIST_HEAD + (USAGE_H if self.state.d.session_pct is not None else 0)
+
+    def usage_parts(self):
+        """(session text, reset text, week text) for the usage line, "" when unknown."""
+        d = self.state.d
+        u = d.usage or {}
+        ses = f"Session {self.pct_text()}" if d.session_pct is not None else ""
+        reset = ""
+        if ses and u.get("reset"):
+            from datetime import datetime
+            t = datetime.fromtimestamp(u["reset"])
+            reset = f"resets {t.hour % 12 or 12}:{t.minute:02d} {'am' if t.hour < 12 else 'pm'}"
+        week = f"Week {int(round(u['week']))}%" if ses and u.get("week") is not None else ""
+        return ses, reset, week
+
+    def week_color(self, v):
+        return RED if v >= 90 else (YELLOW if v >= 80 else GREEN)
+
+    def draw_usage(self, p, x, y, W, P):
+        ses, reset, week = self.usage_parts()
+        if not ses:
+            return
+        p.setFont(font(12, QFont.Bold))
+        p.setPen(self.pct_color())
+        sw = QFontMetricsF(p.font()).horizontalAdvance(ses)
+        p.drawText(QRectF(x + P, y, sw + 2, USAGE_H), Qt.AlignVCenter | Qt.AlignLeft, ses)
+        if week:
+            p.setPen(self.week_color((self.state.d.usage or {}).get("week") or 0))
+            ww = QFontMetricsF(p.font()).horizontalAdvance(week)
+            p.drawText(QRectF(x + W - P - ww, y, ww + 2, USAGE_H), Qt.AlignVCenter | Qt.AlignLeft, week)
+        if reset:
+            p.setFont(font(11, family=MONO))
+            p.setPen(MUTED)
+            p.drawText(QRectF(x + P + sw + 8, y, 150, USAGE_H), Qt.AlignVCenter | Qt.AlignLeft, reset)
 
     def tok_text(self):
         """Today's tokens for the small bubble (Marcus Dec 5)."""
@@ -922,6 +960,12 @@ class NotchWindow(QWidget):
                     return
             return
         if self.cap and self.cap.active:
+            i = self.cap_index_at(e.position())     # click puts the caret there, Shift click selects (Dec 8)
+            if i is not None and e.button() == Qt.LeftButton:
+                self.cap.place(i, select=bool(e.modifiers() & Qt.ShiftModifier))
+                self.cap_drag = True
+                self.update()
+                return
             for key, r in getattr(self, "later_btns", {}).items():
                 if r.contains(e.position()):          # a time tile or a chat (Send later)
                     kind, i = key.split(":")
@@ -1113,7 +1157,27 @@ class NotchWindow(QWidget):
             else:
                 self.flip(step=-1 if self.wheel_acc > 0 else 1)
 
+    def mouseDoubleClickEvent(self, e):
+        if self.cap and self.cap.active and self.cap.mode != "inbox":
+            i = self.cap_index_at(e.position())
+            if i is not None:                     # double click selects the word (Dec 8)
+                self.cap.select_word(i)
+                self.cap_drag = False
+                self.update()
+                return
+        self.mousePressEvent(e)
+
     def mouseMoveEvent(self, e):
+        if getattr(self, "cap_drag", False) and e.buttons() & Qt.LeftButton and self.cap and self.cap.active:
+            geo = getattr(self, "cap_text_geo", None)
+            if geo:                               # drag selects, off the line it still follows x
+                r = geo[0]
+                pt = QPointF(min(max(e.position().x(), r.left() + 1), r.right() - 1), r.center().y())
+                i = self.cap_index_at(pt)
+                if i is not None:
+                    self.cap.place(i, select=True)
+                    self.update()
+            return
         if self.dragging:
             self.set_volume_at(e.position().x())
         if self.shelf_press and e.buttons() & Qt.LeftButton:
@@ -1124,6 +1188,7 @@ class NotchWindow(QWidget):
 
     def mouseReleaseEvent(self, e):
         self.dragging = False
+        self.cap_drag = False
         if self.shelf_press:                  # a plain click opens the file
             i = self.shelf_press[0]
             self.shelf_press = None
@@ -2105,10 +2170,12 @@ class NotchWindow(QWidget):
             p.setFont(font(14, QFont.Bold))
             p.drawText(QRectF(x + P, y + 12, 160, 22), Qt.AlignVCenter, "Claude Code")
             self.badge(p, x + W - P, y + 23, str(n))
+            self.draw_usage(p, x, y + LIST_HEAD - 6, W, P)     # session, reset, week (Dec 8)
+            head = self.list_head()
             self.row_rects = {}
             self.compact_rects = {}
             for i, t in enumerate(d.terminals[:LIST_MAX_ROWS]):
-                ry = y + LIST_HEAD + i * LIST_ROW
+                ry = y + head + i * LIST_ROW
                 self.row_rects[t.id] = QRectF(x + 8, ry - 4, W - 16, LIST_ROW)
                 p.setPen(Qt.NoPen)
                 p.setBrush(DOT.get(t.status, GREY))
@@ -2147,7 +2214,7 @@ class NotchWindow(QWidget):
                 p.setPen(MUTED)
                 self.text(p, QRectF(tx, ry + 17, min(tw, W - P - kw - (tx - x)), 18), t.task)
             if d.tokens:
-                self.draw_tokens(p, x, y + LIST_HEAD + min(len(d.terminals), LIST_MAX_ROWS) * LIST_ROW + 4)
+                self.draw_tokens(p, x, y + head + min(len(d.terminals), LIST_MAX_ROWS) * LIST_ROW + 4)
                 self.bubble_dots_foot(p, r, "list")
 
     def draw_tokens(self, p, x, ty):
@@ -3137,24 +3204,8 @@ class NotchWindow(QWidget):
         elif text.strip():
             self.search_glyph(p, QRectF(tx, ty + 5, 16, 16))
             tx += 26
-        p.setFont(font(17, QFont.Bold))
-        fm = QFontMetricsF(p.font())
-        avail = right - tx - 4
-        if not c.text:
-            p.setPen(GREY)
-            p.drawText(QRectF(tx + 6, ty, avail, 26), Qt.AlignVCenter | Qt.AlignLeft, "Capture or search the Brain")
-            caret_x = tx - 1
-        else:
-            start = 0
-            while start < cur and fm.horizontalAdvance(text[start:]) > avail:
-                start += 1
-            shown = text[start:]
-            p.setPen(WHITE)
-            p.drawText(QRectF(tx, ty, avail + 40, 26), Qt.AlignVCenter | Qt.AlignLeft,
-                       fm.elidedText(shown, Qt.ElideRight, avail))
-            caret_x = tx + fm.horizontalAdvance(text[start:cur])
-        if (time.monotonic() - self.t0) % 1.0 < 0.6:
-            p.fillRect(QRectF(caret_x + 1, ty + 4, 2, 19), BLUE)
+        self.draw_cap_text(p, tx, ty, right - tx - 4, text, cur, len(c.text) - len(text),
+                           "Capture or search the Brain" if not c.text else "")
         cy = ty + 26
 
         # line 2, chips
@@ -3235,6 +3286,53 @@ class NotchWindow(QWidget):
         p.setPen(RED if c.error else SECONDARY)
         self.text(p, QRectF(x + P, cy, W - P * 2, 16), c.hint())
 
+    def draw_cap_text(self, p, tx, ty, avail, text, cur, offset, placeholder=""):
+        """The typed line on the Alt+Space card, with the caret and the selection.
+        text is what shows (the kind word or "later" cut off), offset is where it
+        starts in cap.text. Keeps where each letter sits so a click or a drag
+        can place the caret or select words (Marcus Dec 8)."""
+        p.setFont(font(17, QFont.Bold))
+        fm = QFontMetricsF(p.font())
+        start = 0
+        if placeholder:
+            p.setPen(GREY)
+            p.drawText(QRectF(tx + 6, ty, avail, 26), Qt.AlignVCenter | Qt.AlignLeft, placeholder)
+            caret_x = tx - 1
+        else:
+            while start < cur and fm.horizontalAdvance(text[start:]) > avail:
+                start += 1
+            shown = text[start:]
+            sel = self.cap.selection()
+            if sel:                                   # soft blue behind the selected words
+                a = max(0, min(len(shown), sel[0] - offset - start))
+                b = max(0, min(len(shown), sel[1] - offset - start))
+                xa, xb = tx + fm.horizontalAdvance(shown[:a]), tx + fm.horizontalAdvance(shown[:b])
+                if b > a:
+                    hl = QColor(BLUE)
+                    hl.setAlphaF(0.38)
+                    p.fillRect(QRectF(xa, ty + 2, min(xb, tx + avail) - xa, 23), hl)
+            p.setPen(WHITE)
+            p.drawText(QRectF(tx, ty, avail + 40, 26), Qt.AlignVCenter | Qt.AlignLeft,
+                       fm.elidedText(shown, Qt.ElideRight, avail))
+            caret_x = tx + fm.horizontalAdvance(text[start:cur])
+        # where each gap between letters sits, for the mouse
+        shown = "" if placeholder else text[start:]
+        xs = [tx + fm.horizontalAdvance(shown[:i]) for i in range(len(shown) + 1)]
+        self.cap_text_geo = (QRectF(tx - 8, ty - 4, avail + 16, 34), xs, offset + start)
+        if not self.cap.selection() and (time.monotonic() - self.t0) % 1.0 < 0.6:
+            p.fillRect(QRectF(caret_x + 1, ty + 4, 2, 19), BLUE)
+
+    def cap_index_at(self, pos):
+        """Index in cap.text for a mouse point on the typed line, None when off it."""
+        geo = getattr(self, "cap_text_geo", None)
+        if not geo or not geo[0].contains(pos):
+            return None
+        _, xs, base = geo
+        if not xs:
+            return base
+        i = min(range(len(xs)), key=lambda k: abs(xs[k] - pos.x()))
+        return base + i
+
     def draw_later_cap(self, p, r):
         """Send later line (design B, Marcus Dec 6). The message, 6 time tiles
         (Left Right picks, a typed time lights Type a time), the chat row (Up Down)."""
@@ -3256,23 +3354,8 @@ class NotchWindow(QWidget):
         lead = len(c.text) - len(c.text.lstrip()) + 5
         text = c.text[lead:].lstrip()
         cur = max(0, c.cursor - (len(c.text) - len(text)))
-        p.setFont(font(17, QFont.Bold))
-        fm = QFontMetricsF(p.font())
-        avail = right - tx - 4
-        if not text:
-            p.setPen(GREY)
-            p.drawText(QRectF(tx + 6, ty, avail, 26), Qt.AlignVCenter, "What should Claude do?")
-            caret_x = tx - 1
-        else:
-            start = 0
-            while start < cur and fm.horizontalAdvance(text[start:]) > avail:
-                start += 1
-            p.setPen(WHITE)
-            p.drawText(QRectF(tx, ty, avail + 40, 26), Qt.AlignVCenter,
-                       fm.elidedText(text[start:], Qt.ElideRight, avail))
-            caret_x = tx + fm.horizontalAdvance(text[start:cur])
-        if (time.monotonic() - self.t0) % 1.0 < 0.6:
-            p.fillRect(QRectF(caret_x + 1, ty + 4, 2, 19), BLUE)
+        self.draw_cap_text(p, tx, ty, right - tx - 4, text, cur, len(c.text) - len(text),
+                           "What should Claude do?" if not text else "")
         cy = ty + 26 + 12
 
         # time tiles, 3 across, 2 down

@@ -43,6 +43,7 @@ class Data:
     cities: list = field(default_factory=list)
     terminals: list = field(default_factory=list)
     session_pct: object = None   # Claude session limit used, 0 to 100, None if unknown
+    usage: dict = field(default_factory=dict)   # reset (Unix s) and week (pct), None if unknown (Dec 8)
     volume: object = None        # Spotify volume 0 to 1, None if Spotify is not making sound
     asks: list = field(default_factory=list)   # open permission asks, oldest first
     dictating: bool = False

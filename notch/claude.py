@@ -19,8 +19,40 @@ USAGE_MAX_WAIT = 1800   # longest wait after repeated errors
 STALE = 8 * 3600        # a terminal file untouched this long is left over, ignore it
 
 
+def epoch(v):
+    """Reset time as Unix seconds. /usage sends ISO text, the statusLine sends a
+    number (seconds or milliseconds). None when missing or unreadable."""
+    if v is None or v == "":
+        return None
+    try:
+        n = float(v)
+        return n / 1000 if n > 1e11 else n
+    except (TypeError, ValueError):
+        pass
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def read_usage(now, path=None):
+    """(session pct, reset time, week pct) from session.json, Nones when stale
+    or missing. A reset time already passed is dropped (Marcus Dec 8)."""
+    try:
+        s = json.loads((path or DIR / "session.json").read_text("utf-8"))
+    except Exception:
+        return None, None, None
+    if now - s.get("t", 0) >= 6 * 3600:
+        return None, None, None
+    reset = epoch(s.get("reset"))         # the hook writes it raw, as the statusLine gave it
+    if reset is not None and reset <= now:
+        reset = None
+    return s.get("pct"), reset, s.get("week")
+
+
 class Claude(QObject):
-    changed = Signal(list, object)   # terminals, session pct
+    changed = Signal(list, object, object)   # terminals, session pct, {reset, week} (Dec 8)
     asks_changed = Signal(list)      # open permission asks from the hook
 
     def __init__(self):
@@ -55,10 +87,12 @@ class Claude(QObject):
                     headers={"Authorization": "Bearer " + o["accessToken"],
                              "anthropic-beta": "oauth-2025-04-20", "User-Agent": "notch"})
                 d = json.loads(urllib.request.urlopen(r, timeout=15).read())
-                pct = (d.get("five_hour") or {}).get("utilization")
+                five, week = d.get("five_hour") or {}, d.get("seven_day") or {}
+                pct = five.get("utilization")
                 if pct is not None:
-                    (DIR / "session.json").write_text(
-                        json.dumps({"pct": pct, "t": time.time(), "src": "usage"}), "utf-8")
+                    (DIR / "session.json").write_text(json.dumps({
+                        "pct": pct, "reset": epoch(five.get("resets_at")),
+                        "week": week.get("utilization"), "t": time.time(), "src": "usage"}), "utf-8")
                 wait = USAGE_EVERY
             except Exception as e:
                 # back off on errors (429 after many restarts, 401 till the login refreshes),
@@ -104,19 +138,14 @@ class Claude(QObject):
                                       self.seen.get(tid, True), int(d.get("tokens") or 0)))
         except Exception:
             log.exception("claude read")
-        pct = None
-        try:
-            s = json.loads((DIR / "session.json").read_text("utf-8"))
-            if now - s.get("t", 0) < 6 * 3600:
-                pct = s.get("pct")
-        except Exception:
-            pass
+        pct, reset, week = read_usage(now)
         if not self.code_open:               # status only while VS Code or Claude is open
-            terms, pct = [], None
-        sig = ([(t.id, t.area, t.task, t.status, t.seen, t.size) for t in terms], pct)
+            terms, pct, reset, week = [], None, None, None
+        usage = {"reset": reset, "week": week}
+        sig = ([(t.id, t.area, t.task, t.status, t.seen, t.size) for t in terms], pct, reset, week)
         if sig != self.last:
             self.last = sig
-            self.changed.emit(terms, pct)
+            self.changed.emit(terms, pct, usage)
 
     @staticmethod
     def recent_hook(now, within=90):
