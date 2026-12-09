@@ -145,6 +145,18 @@ def area_words(cfg: dict) -> dict:
     return {k: by_key[k] for k in keys if k in by_key}
 
 
+def guess_area(text: str, cfg: dict) -> str:
+    """Best area key for a line of text, "" when nothing matches. An area's key
+    or name counts as one of its words, first match in config order wins (Dec 8)."""
+    import re
+    low = (text or "").lower()
+    for a in from_config(cfg):
+        for w in [a.key, a.name.lower()] + a.words:
+            if w and re.search(rf"\b{re.escape(w)}\b", low):
+                return a.key
+    return ""
+
+
 def title_rules(cfg: dict) -> list[tuple[str, str]]:
     """Window title rules from the config, bad entries skipped."""
     keys = {a.key for a in from_config(cfg)}

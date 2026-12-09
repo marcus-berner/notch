@@ -132,6 +132,45 @@ def collect(rem_text: str, task_text: str, today: date, hidden: set[str] = froze
     return r
 
 
+# ---- Start, a chat that does the reminder (Marcus Dec 8) ----------------------
+DONE_SCRIPT = Path(__file__).resolve().parent.parent / "hooks" / "reminder_done.py"
+
+
+def item_area(item: dict, cfg: dict) -> str:
+    """The task's own area when it names one, else a guess from its words."""
+    keys = {a.key for a in area_cfg.from_config(cfg)}
+    if item.get("area") in keys:
+        return item["area"]
+    return area_cfg.guess_area(f'{item.get("what", "")} {item.get("ctx", "")}', cfg)
+
+
+def starter_prompt(item: dict, area: str) -> str:
+    """A prompt a fresh chat can act on. The reminder stays in the notch until
+    he ticks it, or shows the chat proof and the chat closes it."""
+    src = REMINDERS.name if item.get("file") == "reminders" else TASKS.name
+    head = (f"{area.upper() if len(area) <= 3 else area.title()} area. Load it like /start {area}, "
+            f"skip the brief and go straight to this.") if area else "No area matched, pick the right one from the Brain."
+    lines = [
+        head,
+        "",
+        "Help me get this reminder from my notch done.",
+        f"Reminder, {item.get('what', '')}",
+        f"Due {item.get('date', '')}",
+    ]
+    if item.get("ctx"):
+        lines.append(f"Context, {item['ctx']}")
+    lines += [
+        f"Brain line in 01 Brain/{src}",
+        item.get("line", ""),
+        "",
+        "Do the work, or draft what I need to send (I send it myself). Ask only what you must.",
+        "Leave the reminder open. It stays in the notch until I tick it there, or until I show you",
+        "a screenshot that it is done. Then close it with",
+        f'python -I "{DONE_SCRIPT.as_posix()}" "{item.get("what", "").replace(chr(34), "")[:80]}"',
+    ]
+    return "\n".join(lines)
+
+
 # ---- writing, one line only --------------------------------------------------
 class LineChanged(Exception):
     """The line is not in the file any more (another terminal changed it)."""

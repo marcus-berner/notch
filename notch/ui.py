@@ -1037,11 +1037,12 @@ class NotchWindow(QWidget):
             self.relayout()
         elif name.startswith("dev:"):
             self.output.emit(name[4:])
-        elif name.startswith(("rtick:", "rsnooze:")):
+        elif name.startswith(("rtick:", "rsnooze:", "rstart:")):
             kind, i = name.split(":")
             i = int(i)
             if i < len(self.rem_items):
-                self.rem.emit("tick" if kind == "rtick" else "snooze", self.rem_items[i])
+                self.rem.emit({"rtick": "tick", "rsnooze": "snooze", "rstart": "start"}[kind],
+                              self.rem_items[i])
         elif name.startswith("ropen:"):
             i = int(name[6:])
             if i < len(self.rem_items):
@@ -1505,7 +1506,7 @@ class NotchWindow(QWidget):
         if face == "rem" and self.rem_flash_on():
             P = OPEN_PAD
             msg = self.rem_flash[0]
-            if msg and msg != "Undone" and not msg.startswith("Already"):
+            if msg and msg != "Undone" and not msg.startswith(("Already", "Prompt")):
                 ur = QRectF(r.right() - P - 40, cy - 10, 40, 20)
                 self.buttons["rundo"] = ur
                 p.setFont(font(12, QFont.Bold))
@@ -1548,6 +1549,7 @@ class NotchWindow(QWidget):
         if items:
             self.badge(p, x + W - P, y + P + 7, str(len(items)))
         self.caption(p, QRectF(x + P, y + P + 22, 120, 14), "New chat")
+        label_right = None
         if len(self.hand_groups()) > 1:        # Open all, Close all (Marcus Dec 8)
             m0 = QPointF(self.mapFromGlobal(QCursor.pos()))
             label = "Close all" if self.hand_all else "Open all"
@@ -1557,7 +1559,8 @@ class NotchWindow(QWidget):
             self.buttons["handall"] = br
             p.setPen(BLUE if br.contains(m0) else SECONDARY)
             p.drawText(br, Qt.AlignCenter, label)
-        self.draw_start_row(p, x, y + P + 40, W, P)
+            label_right = br.left() - 10       # Start label ends before it, no overlap
+        self.draw_start_row(p, x, y + P + 40, W, P, label_right)
         h, rows = self.hand_layout()
         if not rows:
             p.setPen(MUTED)
@@ -1774,7 +1777,9 @@ class NotchWindow(QWidget):
                 by = cy + 10
                 bx = x + P + 15
                 # every row has Tomorrow, tasks too (Marcus Dec 6)
-                acts = [("Done", f"rtick:{idx}", GREEN), ("Tomorrow", f"rsnooze:{idx}", BLUE)]
+                # Start opens a chat that does it, prompt copied too (Marcus Dec 8)
+                acts = [("Start", f"rstart:{idx}", WHITE), ("Done", f"rtick:{idx}", GREEN),
+                        ("Tomorrow", f"rsnooze:{idx}", BLUE)]
                 p.setFont(font(12, QFont.Bold))
                 for label, key, c in acts:
                     bw = QFontMetricsF(p.font()).horizontalAdvance(label) + 22
@@ -2325,8 +2330,9 @@ class NotchWindow(QWidget):
             p.setFont(font(8, QFont.Bold))
             p.drawText(r.adjusted(-2, -2, 2, 2), Qt.AlignCenter, "$")
 
-    def draw_start_row(self, p, x, y, W, P):
-        """One tap starts a chat on an area, /start already typed (Marcus Dec 5)."""
+    def draw_start_row(self, p, x, y, W, P, label_right=None):
+        """One tap starts a chat on an area, /start already typed (Marcus Dec 5).
+        label_right keeps the Start label clear of Open all (Marcus Dec 8)."""
         m = QPointF(self.mapFromGlobal(QCursor.pos()))
         n = len(AREA_ORDER)
         if not n:                       # no areas set up yet (Dec 8)
@@ -2350,7 +2356,8 @@ class NotchWindow(QWidget):
             p.drawText(rect, Qt.AlignCenter, START_LETTERS.get(a, a[:1].upper()))
         p.setPen(GREEN if hovered else GREY)
         p.setFont(font(11))
-        p.drawText(QRectF(x + P + 90, y - 18, W - P * 2 - 90, 14), Qt.AlignVCenter | Qt.AlignRight,
+        lr = label_right if label_right is not None else x + W - P
+        p.drawText(QRectF(x + P + 90, y - 18, max(0, lr - (x + P + 90)), 14), Qt.AlignVCenter | Qt.AlignRight,
                    f"Start {AREA_NAME.get(hovered, '')}" if hovered else "")
 
     def today_h(self):

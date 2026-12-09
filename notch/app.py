@@ -21,7 +21,7 @@ from .later import Later, load as load_job, title_of, update as update_job
 from .week import Week
 from .dictation import Dictation
 from .handoffs import Handoffs
-from .reminders import Reminders
+from .reminders import Reminders, item_area, starter_prompt
 from .sound import Sound
 from .tokens import Tokens
 from .today import Today, brain_note, set_night
@@ -180,7 +180,7 @@ class App:
         self.rems = Reminders()
         self.rems.changed.connect(lambda r: self.state.update(reminders=r))
         self.rems.done.connect(self.win.rem_done)
-        self.win.rem.connect(self.rems.act)
+        self.win.rem.connect(self.on_rem)
         self.rems.refresh()               # the first read ran before the connect
         self.win.act.connect(self.on_act)
         # Brain capture card, Alt+Space anywhere (Marcus Dec 5)
@@ -388,6 +388,23 @@ class App:
     def new_chat(self, prompt):
         """New Claude chat in VS Code with the prompt typed in (Dec 5)."""
         os.startfile("vscode://anthropic.claude-code/open?prompt=" + urllib.parse.quote(prompt))
+
+    def on_rem(self, what, item):
+        """Reminder buttons. Start opens a chat with a prompt that can do the
+        reminder, and copies the same prompt. The reminder stays (Marcus Dec 8)."""
+        if what != "start":
+            self.rems.act(what, item)
+            return
+        try:
+            area = item_area(item, self.cap.cfg)
+            prompt = starter_prompt(item, area)
+            self.qt.clipboard().setText(prompt)
+            self.new_chat(prompt)
+            self.win.rem_done("Prompt copied, chat opening" + (f" on {area}" if area else ""))
+            log.info("reminder start %s area %s", item.get("what", "")[:60], area or "none")
+        except Exception:
+            log.exception("reminder start")
+            self.win.rem_done("Prompt failed, see the notch log")
 
     def on_act(self, kind, arg):
         """Taps from the Start row, the Today card and the reply bubble (Dec 5)."""
