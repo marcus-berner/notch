@@ -157,6 +157,29 @@ def grab_small(x, y, w, h, sw, sh):
     return img
 
 
+def luminance(img):
+    """Brightness of each pixel of a small image, 0 black to 1 white, as a numpy grid."""
+    import numpy as np
+    img = img.convertToFormat(QImage.Format_RGB32)
+    w, h = img.width(), img.height()
+    a = np.frombuffer(img.constBits(), np.uint8).reshape(h, img.bytesPerLine() // 4, 4)[:, :w, :3]
+    a = a.astype(np.float32) / 255.0
+    return a[..., 0] * 0.0722 + a[..., 1] * 0.7152 + a[..., 2] * 0.2126   # BGR order
+
+
+def brightness(lum, rect):
+    """Average brightness under a window rect (logical x, y, w, h), or None."""
+    if not lum:
+        return None
+    grid, (lw, lh) = lum
+    gh, gw = grid.shape
+    x0 = max(0, min(gw - 1, int(rect[0] / lw * gw)))
+    y0 = max(0, min(gh - 1, int(rect[1] / lh * gh)))
+    x1 = max(x0 + 1, min(gw, int((rect[0] + rect[2]) / lw * gw + 0.999)))
+    y1 = max(y0 + 1, min(gh, int((rect[1] + rect[3]) / lh * gh + 0.999)))
+    return float(grid[y0:y1, x0:x1].mean())
+
+
 class LiveGrab(threading.Thread):
     """Keeps a blurred picture of what is behind the notch window. The UI
     thread sets .rect (physical x, y, w, h) and .logical (window w, h), and
@@ -168,6 +191,7 @@ class LiveGrab(threading.Thread):
         self.logical = None
         self.on = threading.Event()
         self.frame = None
+        self.lum = None        # (brightness grid 0 to 1, window size), for the auto flip
         self.count = 0
         self.fails = 0
 
@@ -184,6 +208,7 @@ class LiveGrab(threading.Thread):
                     if small is None:
                         raise OSError("grab failed")
                     small = small.scaled(max(4, sw // 2), max(3, sh // 2), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+                    self.lum = (luminance(small), lg)
                     small = saturate(small)
                     kw, kh = max(8, lg[0] // KEEP_DIV), max(4, lg[1] // KEEP_DIV)
                     mid = small.scaled(max(4, kw // 2), max(3, kh // 2), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)

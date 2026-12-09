@@ -30,3 +30,15 @@ def test_build_gives_a_small_blurred_picture():
 def test_key_is_stable():
     from notch import glass
     assert glass.key() == glass.key()
+
+
+def test_brightness_under_rect():
+    import numpy as np
+    from notch import glass
+    grid = np.zeros((10, 20), np.float32)
+    grid[:, 10:] = 1.0                       # right half white
+    lum = (grid, (200, 100))
+    assert glass.brightness(lum, (120, 10, 60, 40)) == 1.0
+    assert glass.brightness(lum, (0, 10, 60, 40)) == 0.0
+    assert abs(glass.brightness(lum, (50, 0, 100, 100)) - 0.5) < 0.01
+    assert glass.brightness(None, (0, 0, 10, 10)) is None

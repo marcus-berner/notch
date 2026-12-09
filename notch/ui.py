@@ -62,6 +62,7 @@ GLASS_OVER = {"dark": {"FILL": (255, 255, 255, 24), "LINE": (255, 255, 255, 34),
               "light": {"FILL": (0, 0, 0, 16), "LINE": (0, 0, 0, 30), "EDGE": (255, 255, 255, 150)}}
 # glass tint, (r, g, b, alpha open card, alpha small pill)
 GLASS_TINT = {"dark": (18, 20, 26, 30, 80), "light": (246, 246, 248, 50, 75)}   # "more glossy, middle ground", Marcus Dec 8
+FLIP_ON, FLIP_OFF = 0.60, 0.50   # screen brightness that flips the glass light, and back (Dec 8)
 GLASS_LENS = 1.06   # slight magnify under the glass, Apple style lens
 
 
@@ -116,7 +117,7 @@ DOT = {"working": GREEN, "done": BLUE, "needs": RED, "idle": GREY}
 
 TOP = 6          # gap from the top edge of the screen
 GAP = 8          # gap between pill and bubble
-WIN_W, WIN_H = 760, 364   # taller so an open Handoffs area shows all its blurbs (Dec 5)
+WIN_W, WIN_H = 760, 560   # taller again Dec 8, Today was cut off and Reminders can run long (Marcus)
 SOUND_ROW = 58             # device row height when the sound button is on
 OUTPUTS = [("laptop", "Laptop", "laptop"), ("airpods", "AirPods", "buds"),
            ("sony", "Sony", "speaker"), ("living", "Living room", "boombox")]   # living room speaker
@@ -143,7 +144,8 @@ PILL ={"rest": (150, 36, 18), "open": (OPEN_W, OPEN_H_SONG, OPEN_PAD + ART_R),
 FACES = ("song", "hand", "rem", "later", "today", "week", "shelf")   # pages of the card, swipe or dots (rem Dec 6, shelf Dec 8)
 CARDS = ("open", "hand", "rem", "later", "today", "week", "shelf", "set")
 CLOSED = ("rest", "cover", "talk", "capdone", "dots", "alert", "mail", "toast")   # small pill shapes   # pill modes that are an open card
-REM_W, REM_ROW, REM_CAP = 320, 24, 22
+REM_W, REM_ROW, REM_CAP = 440, 24, 22   # was 320, wider so more of each line shows (Marcus Dec 8)
+REM_W_WIDE, HAND_W_WIDE = 500, 330   # cards widen a little when opened up, like the token card (Marcus Dec 8)
 SET_W, SET_ROW, SET_TILE = 300, 28, 52    # Settings card, gear on the song card (Marcus Dec 6)     # Reminders card, next to Handoffs (Marcus Dec 6)
 REM_MAX = {"due": 4, "tasks": 3, "coming": 2}   # rows shown per list, the caption has the full count
 REM_FLASH = 5.0      # seconds the Done or Tomorrow line with Undo stays
@@ -395,6 +397,7 @@ class NotchWindow(QWidget):
         self.ask_buttons = {}              # allow, deny, vscode rects on the ask card
         self.face = "song"                 # song or hand, which side of the open card
         self.open_area = None              # the one Handoffs area unfolded
+        self.hand_all = False              # Open all on the Handoffs card (Dec 8)
         self.undo_info = None              # (blurb id, label, time) after a copy
         self.wheel_acc, self.wheel_last, self.wheel_armed = 0.0, 0.0, True
         self.sound_open = False            # device row under the volume, toggled by the button
@@ -416,6 +419,8 @@ class NotchWindow(QWidget):
         self.glass_pm, self.glass_scale, self.glass_key = None, 1.0, None
         self.glass_live = True             # glass shows the screen behind, not the wallpaper (Dec 8)
         self.live = glass.LiveGrab()       # what is on screen behind the notch (Dec 8)
+        self.auto_light = False            # screen behind is bright, glass flips light (Dec 8, option B)
+        self.lightk = Spring(0.0, k=200.0, damp=1.0)   # 0 dark glass, 1 light glass, fades between
         self.live.start()
         self.cfg = {}                      # the notch settings, shared with app.py
         self.set_page = None               # settings sub page, cities, countdowns or cards
@@ -624,12 +629,14 @@ class NotchWindow(QWidget):
                 h += SOUND_ROW
         if pm == "hand":
             h = self.hand_layout()[0]
+            w = self.hand_w()
         if pm == "today":
             h = self.today_h()
         if pm == "week":
             h = WEEK_H
         if pm == "rem":
             h = self.rem_layout()[0]
+            w = self.rem_w()
         if pm == "later":
             h = self.later_layout()[0]
         if pm == "set":
@@ -743,21 +750,44 @@ class NotchWindow(QWidget):
             return P + HAND_HEAD + 40 + FOOT + 8, rows
         avail = WIN_H - TOP - 4 - (P + HAND_HEAD + FOOT + 12)
         n = len(groups)
-        opened = dict(groups).get(self.open_area, [])
-        need = len(opened) * HAND_ROW + 4 if opened else 0
-        # an open area gets room for every blurb, the other area rows shrink to make it
+        # open all (Marcus Dec 8) unfolds every area, else just the one clicked
+        open_set = {a for a, _ in groups} if self.hand_all else {self.open_area}
+        need = sum(len(its) * HAND_ROW + 4 for a, its in groups if a in open_set)
+        # open areas get room for every blurb, the area rows shrink to make it
         self.sec_h = sec = max(22, min(HAND_SEC, (avail - need) // n))
-        room = avail - n * sec - 4
+        room = avail - n * sec
+        # share the room, one blurb per open area per round, newest first
+        take = {a: 0 for a, _ in groups if a in open_set}
+        left = room
+        while take and left >= HAND_ROW + 4:
+            grew = False
+            for a, its in groups:
+                if a in take and take[a] < len(its):
+                    extra = HAND_ROW + (4 if take[a] == 0 else 0)
+                    if left >= extra:
+                        take[a] += 1
+                        left -= extra
+                        grew = True
+            if not grew:
+                break
         for a, items in groups:
             rows.append(("sec", (a, items), y))
             y += sec
-            if a == self.open_area:
-                # newest first, as many as fit
-                for b in list(reversed(items))[:max(1, room // HAND_ROW)]:
+            if a in take:
+                for b in list(reversed(items))[:max(1, take[a]) if a == self.open_area else take[a]]:
                     rows.append(("blurb", b, y))
                     y += HAND_ROW
-                y += 4
+                if take[a] or a == self.open_area:
+                    y += 4
         return y + FOOT + 12, rows
+
+    def hand_w(self):
+        """Handoffs card grows wider once areas are open, so titles fit (Marcus Dec 8)."""
+        return HAND_W_WIDE if (self.hand_all or self.open_area) else OPEN_W
+
+    def rem_w(self):
+        """Reminders card grows wider while a line is opened (Marcus Dec 8)."""
+        return REM_W_WIDE if self.rem_open else REM_W
 
     def undo_active(self):
         return self.undo_info and time.monotonic() - self.undo_info[2] < UNDO_FOR
@@ -799,6 +829,7 @@ class NotchWindow(QWidget):
         self.shown.step(dt)
         self.set_click_through(self.shown.v < 0.05 and not self.state.d.asks)
         self.feed_live()
+        self.check_bright(dt)
         if talking:
             self.ticker_x += dt * 40
         rolling = self.roll_odo(dt)
@@ -969,7 +1000,15 @@ class NotchWindow(QWidget):
             self.flip(name[5:])
         elif name.startswith("sec:"):
             a = name[4:]
-            self.open_area = None if self.open_area == a else a
+            if self.hand_all:                  # from open all, a click keeps just that area
+                self.hand_all, self.open_area = False, a
+            else:
+                self.open_area = None if self.open_area == a else a
+            self.relayout()
+        elif name == "handall":
+            self.hand_all = not self.hand_all
+            if not self.hand_all:
+                self.open_area = None
             self.relayout()
         elif name.startswith("copy:"):
             hid = name[5:]
@@ -1124,9 +1163,30 @@ class NotchWindow(QWidget):
             self.draw_party(p)
         p.end()
 
+    def check_bright(self, dt):
+        """Auto flip (Marcus Dec 8, option B, Apple's way). When the screen
+        behind the notch is bright, the glass turns light and the text dark.
+        Flips above FLIP_ON and back below FLIP_OFF so a half white page
+        never flickers."""
+        on = False
+        if self.glass and self.glass_live and self.live.frame:
+            pr, br, bon = self.rects()
+            r = pr.united(br) if bon > 0.01 and br.width() > 1 else pr
+            b = glass.brightness(self.live.lum, (r.x(), r.y(), r.width(), r.height()))
+            if b is not None:
+                on = b > FLIP_OFF if self.auto_light else b > FLIP_ON
+        if on != self.auto_light:
+            self.auto_light = on
+            log.info("glass flip %s", "light" if on else "dark")
+        self.lightk.t = 1.0 if on else 0.0
+        self.lightk.step(dt)
+
     def theme_of(self, mode):
         """Dark or light for one mode. Small pill shapes stay black in light mode
-        while the "Pill stays black" switch is on (Marcus Dec 6)."""
+        while the "Pill stays black" switch is on (Marcus Dec 6). Glass over a
+        bright screen is always light, switched halfway through the fade."""
+        if self.glass and self.lightk.v > 0.5:
+            return "light"
         if not self.light:
             return "dark"
         return "dark" if mode in CLOSED and self.pill_black else "light"
@@ -1138,6 +1198,8 @@ class NotchWindow(QWidget):
         # background, a closed black pill fades to the light card as it grows
         a, b = self.theme_of("rest"), self.theme_of("open")
         t = 0.0 if not self.light else (1.0 if a == b else max(0.0, min(1.0, (shape.h.v - 44) / 70)))
+        if self.glass:
+            t = max(t, self.lightk.v)            # auto flip over bright screens
         if self.glass and (self.glass_pm is not None or self.live.frame):
             self.draw_glass(p, path, rect, t, shape)
         else:
@@ -1478,7 +1540,7 @@ class NotchWindow(QWidget):
     def draw_hand(self, p, r):
         """Handoffs card. Areas fold, one opens at a time, click a blurb to copy it."""
         self.buttons, self.slider = {}, None
-        x, y, W, P = r.x(), r.y(), OPEN_W, OPEN_PAD
+        x, y, W, P = r.x(), r.y(), r.width(), OPEN_PAD     # follows the card as it widens
         items = self.state.d.handoffs
         p.setPen(WHITE)
         p.setFont(font(14, QFont.Bold))
@@ -1486,6 +1548,15 @@ class NotchWindow(QWidget):
         if items:
             self.badge(p, x + W - P, y + P + 7, str(len(items)))
         self.caption(p, QRectF(x + P, y + P + 22, 120, 14), "New chat")
+        if len(self.hand_groups()) > 1:        # Open all, Close all (Marcus Dec 8)
+            m0 = QPointF(self.mapFromGlobal(QCursor.pos()))
+            label = "Close all" if self.hand_all else "Open all"
+            p.setFont(font(11, QFont.Bold))
+            lw = QFontMetricsF(p.font()).horizontalAdvance(label)
+            br = QRectF(x + W - P - lw - 4, y + P + 19, lw + 8, 20)
+            self.buttons["handall"] = br
+            p.setPen(BLUE if br.contains(m0) else SECONDARY)
+            p.drawText(br, Qt.AlignCenter, label)
         self.draw_start_row(p, x, y + P + 40, W, P)
         h, rows = self.hand_layout()
         if not rows:
@@ -1517,7 +1588,7 @@ class NotchWindow(QWidget):
                 p.drawText(QRectF(x + P + 17, ry, 120, self.sec_h), Qt.AlignVCenter | Qt.AlignLeft, name)
                 nw = QFontMetricsF(p.font()).horizontalAdvance(name)
                 self.badge(p, x + P + 17 + nw + 8, ry + self.sec_h / 2, str(len(its)), left=True)
-                self.chevron(p, x + W - P - 6, ry + self.sec_h / 2, a == self.open_area)
+                self.chevron(p, x + W - P - 6, ry + self.sec_h / 2, self.hand_all or a == self.open_area)
             else:
                 rect = QRectF(x + P - 6, ry, W - P * 2 + 12, HAND_ROW)
                 self.buttons[f"copy:{data.get('id')}"] = rect
@@ -1567,7 +1638,7 @@ class NotchWindow(QWidget):
 
     def rem_open_h(self, item):
         """Height of an opened row, the whole line and its context wrapped, plus buttons."""
-        w = REM_W - OPEN_PAD * 2 - 15
+        w = self.rem_w() - OPEN_PAD * 2 - 15
         bold = QFontMetricsF(font(12, QFont.Bold))
         h = min(5 * bold.lineSpacing(),            # 5 lines at most, so the buttons stay on the card
                 bold.boundingRect(QRectF(0, 0, w, 400), Qt.TextWordWrap, item["what"]).height())
@@ -1635,7 +1706,7 @@ class NotchWindow(QWidget):
         from datetime import date
         self.buttons, self.slider = {}, None
         data = self.state.d.reminders or {}
-        x, y, W, P = r.x(), r.y(), REM_W, OPEN_PAD
+        x, y, W, P = r.x(), r.y(), r.width(), OPEN_PAD     # follows the card as it widens
         m = QPointF(self.mapFromGlobal(QCursor.pos()))
         p.setPen(WHITE)
         p.setFont(font(14, QFont.Bold))
