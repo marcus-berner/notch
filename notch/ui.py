@@ -2,6 +2,7 @@
 Black song pill in the middle, terminal bubble to its right.
 Everything is painted by hand so the shapes can morph smoothly."""
 import ctypes
+from ctypes import wintypes
 import logging
 import json
 import math
@@ -10,12 +11,13 @@ import random
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QFileInfo, QMimeData, QPointF, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QFileInfo, QMimeData, QPoint, QPointF, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (QColor, QCursor, QDrag, QFont, QFontMetricsF, QLinearGradient,
-                           QPainter, QPainterPath, QPen, QPixmap, QRadialGradient)
+                           QBrush, QImage, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QTransform)
 from PySide6.QtWidgets import QApplication, QFileIconProvider, QWidget
 
 from . import areas as area_cfg
+from . import glass
 
 log = logging.getLogger("notch")
 
@@ -53,6 +55,15 @@ THEMES = {
 }
 THEME = "dark"
 
+# Frosted glass (Marcus Dec 8, option A). Raised rows, lines and the hairline
+# edge turn see-through so the blur shows under them too.
+GLASS = False
+GLASS_OVER = {"dark": {"FILL": (255, 255, 255, 24), "LINE": (255, 255, 255, 34), "EDGE": (255, 255, 255, 46)},
+              "light": {"FILL": (0, 0, 0, 16), "LINE": (0, 0, 0, 30), "EDGE": (255, 255, 255, 150)}}
+# glass tint, (r, g, b, alpha open card, alpha small pill)
+GLASS_TINT = {"dark": (18, 20, 26, 30, 80), "light": (246, 246, 248, 50, 75)}   # "more glossy, middle ground", Marcus Dec 8
+GLASS_LENS = 1.06   # slight magnify under the glass, Apple style lens
+
 
 def use_theme(name):
     """Repaint the shared colours for dark or light. Cheap, runs per piece."""
@@ -69,6 +80,20 @@ def use_theme(name):
             continue
         c = QColor(*v) if isinstance(v, tuple) else QColor(v)
         g[k].setRgb(c.red(), c.green(), c.blue(), c.alpha())
+    if GLASS:
+        for k, v in GLASS_OVER[name].items():
+            g[k].setRgb(*v)
+
+
+def set_glass(on):
+    """Turn the glass colours on or off and repaint the shared colours."""
+    global GLASS, THEME
+    on = bool(on)
+    if on == GLASS:
+        return
+    GLASS = on
+    cur, THEME = THEME, None
+    use_theme(cur)
 
 
 def tint(a):
@@ -387,6 +412,11 @@ class NotchWindow(QWidget):
         self.rem_open = None               # the reminder line opened by a click
         self.light = False                 # light mode on, set by app.py from settings (Dec 6)
         self.pill_black = True             # small pill stays black in light mode
+        self.glass = False                 # frosted glass look, set by app.py (Dec 8)
+        self.glass_pm, self.glass_scale, self.glass_key = None, 1.0, None
+        self.glass_live = True             # glass shows the screen behind, not the wallpaper (Dec 8)
+        self.live = glass.LiveGrab()       # what is on screen behind the notch (Dec 8)
+        self.live.start()
         self.cfg = {}                      # the notch settings, shared with app.py
         self.set_page = None               # settings sub page, cities, countdowns or cards
         self.screen_label = lambda: "Main"
@@ -768,6 +798,7 @@ class NotchWindow(QWidget):
         self.shown.t = 1.0 if want else 0.0
         self.shown.step(dt)
         self.set_click_through(self.shown.v < 0.05 and not self.state.d.asks)
+        self.feed_live()
         if talking:
             self.ticker_x += dt * 40
         rolling = self.roll_odo(dt)
@@ -1107,11 +1138,15 @@ class NotchWindow(QWidget):
         # background, a closed black pill fades to the light card as it grows
         a, b = self.theme_of("rest"), self.theme_of("open")
         t = 0.0 if not self.light else (1.0 if a == b else max(0.0, min(1.0, (shape.h.v - 44) / 70)))
-        bg = mix(QColor(THEMES["dark"]["BLACK"]), QColor(THEMES["light"]["BLACK"]), t)
-        p.fillPath(path, bg)
+        if self.glass and (self.glass_pm is not None or self.live.frame):
+            self.draw_glass(p, path, rect, t, shape)
+        else:
+            bg = mix(QColor(THEMES["dark"]["BLACK"]), QColor(THEMES["light"]["BLACK"]), t)
+            p.fillPath(path, bg)
         use_theme("light" if t > 0.5 else "dark")
-        p.setPen(QPen(EDGE, 1))
-        p.drawPath(path)
+        if not (self.glass and (self.glass_pm is not None or self.live.frame)):
+            p.setPen(QPen(EDGE, 1))
+            p.drawPath(path)
         p.setClipPath(path)
         f = shape.fade
         e = 1 - (1 - f) ** 3                      # ease out, like iOS paging
@@ -1129,6 +1164,121 @@ class NotchWindow(QWidget):
         use_theme(self.theme_of(shape.mode))
         painter_fn(p, shape.mode, rect)
         p.restore()
+        p.restore()
+
+    def refresh_glass(self, force=False):
+        """Rebuild the blurred wallpaper when the wallpaper or screen changed."""
+        if not self.glass:
+            return
+        try:
+            scr = self.screen()
+            k = (glass.key(), scr.geometry().size().toTuple() if scr else None)
+            if not force and k == self.glass_key and self.glass_pm is not None:
+                return
+            self.glass_key = k
+            self.glass_pm, self.glass_scale = glass.build(scr.geometry().size())
+            log.info("glass built %s", k[0][0])
+            self.update()
+        except Exception:
+            log.exception("glass build")
+            self.glass_pm = None
+
+    def feed_live(self):
+        """Tell the live grab thread where the notch is, and pause it while
+        the notch is hidden or the glass is off."""
+        if self.glass and self.isVisible() and self.shown.v > 0.01:
+            r = wintypes.RECT()
+            if ctypes.windll.user32.GetWindowRect(int(self.winId()), ctypes.byref(r)):
+                self.live.rect = (r.left, r.top, r.right - r.left, r.bottom - r.top)
+                self.live.logical = (self.width(), self.height())
+                self.live.on.set()
+        else:
+            self.live.on.clear()
+
+    def draw_glass(self, p, path, rect, t, shape):
+        """Frosted glass background, live screen behind (or the wallpaper),
+        lens, edge refraction, tint, top shine and rim."""
+        # soft drop shadow so the glass floats, under the glass so only the outside shows
+        p.save()
+        p.translate(0, 6)
+        for i in range(1, 7):
+            p.setPen(QPen(QColor(0, 0, 0, 9), i * 4.0))
+            p.drawPath(path)
+        p.restore()
+        p.save()
+        p.setClipPath(path)
+        dev = p.transform().mapRect(rect)
+        p.resetTransform()
+        live = self.live.frame if self.glass_live else None
+        if live:
+            # the live picture covers this window exactly
+            img, s = live
+            org = QPoint(0, 0)
+        else:
+            img, s = self.glass_pm, self.glass_scale
+            scr = self.screen()
+            org = self.mapToGlobal(QPoint(0, 0)) - (scr.geometry().topLeft() if scr else QPoint(0, 0))
+        draw = p.drawImage if isinstance(img, QImage) else p.drawPixmap
+
+        def src(zoom):
+            # wallpaper under the piece, zoomed about its centre like a lens
+            cx, cy = (dev.center().x() + org.x()) * s, (dev.center().y() + org.y()) * s
+            w, h = dev.width() * s / zoom, dev.height() * s / zoom
+            return QRectF(cx - w / 2, cy - h / 2, w, h)
+
+        draw(dev, img, src(GLASS_LENS))
+        p.restore()
+        # Apple style refraction, a thin band round the edge bends more
+        band = max(3.0, min(9.0, rect.height() * 0.14))
+        rc = rect.center()
+        shrink = (QTransform().translate(rc.x(), rc.y())
+                  .scale(max(0.1, (rect.width() - 2 * band) / rect.width()),
+                         max(0.1, (rect.height() - 2 * band) / rect.height()))
+                  .translate(-rc.x(), -rc.y()))
+        p.save()
+        p.setClipPath(path.subtracted(shrink.map(path)))
+        p.resetTransform()
+        p.setOpacity(p.opacity() * 0.8)
+        draw(dev, img, src(GLASS_LENS * 1.22))
+        p.restore()
+        # tint, darker while small so the pill still reads as a pill
+        d, l = GLASS_TINT["dark"], GLASS_TINT["light"]
+        c = max(0.0, min(1.0, (shape.h.v - 44) / 70))
+        ad = d[4] + (d[3] - d[4]) * c
+        al = l[4] + (l[3] - l[4]) * c
+        tint_c = QColor(round(d[0] + (l[0] - d[0]) * t), round(d[1] + (l[1] - d[1]) * t),
+                        round(d[2] + (l[2] - d[2]) * t), round(ad + (al - ad) * t))
+        p.fillPath(path, tint_c)
+        # wet shine, a wide soft dome of light from above the top edge ("more glossy", Dec 8)
+        cx, top, w, h = rect.center().x(), rect.top(), rect.width(), rect.height()
+        p.save()
+        p.setClipPath(path)
+        p.translate(cx, top - h * 0.10)
+        p.scale(1.0, max(0.05, (h * 0.70) / (w * 1.20)))
+        dome = QRadialGradient(QPointF(0, 0), w * 1.20)
+        dome.setColorAt(0.0, QColor(255, 255, 255, round(76 + 30 * t)))
+        dome.setColorAt(0.45, QColor(255, 255, 255, 20))
+        dome.setColorAt(0.60, QColor(255, 255, 255, 0))
+        p.fillRect(QRectF(-w, -h * 3, w * 2, h * 6), dome)
+        p.restore()
+        # faint light pooled along the bottom, glass thickness
+        gb = QLinearGradient(0, rect.bottom() - min(18.0, h * 0.3), 0, rect.bottom())
+        gb.setColorAt(0, QColor(255, 255, 255, 0))
+        gb.setColorAt(1, QColor(255, 255, 255, 16))
+        p.fillPath(path, gb)
+        # specular rim, bright top left, faint bottom right, like Liquid Glass
+        rim = QLinearGradient(rect.topLeft(), rect.bottomRight())
+        rim.setColorAt(0.0, QColor(255, 255, 255, 250))
+        rim.setColorAt(0.30, QColor(255, 255, 255, 64))
+        rim.setColorAt(0.60, QColor(255, 255, 255, 30))
+        rim.setColorAt(1.0, QColor(255, 255, 255, 190))
+        p.save()
+        p.setClipPath(path)
+        p.setPen(QPen(QBrush(rim), 2.0))
+        p.drawPath(path)
+        # soft inner glow just inside the rim
+        p.setPen(QPen(QColor(255, 255, 255, 22), 6.0))
+        p.drawPath(path)
         p.restore()
 
     def draw_glow(self, p, r, rad, colour=RED):
@@ -3549,7 +3699,7 @@ class NotchWindow(QWidget):
             # fade only when words scroll off the left, so Listening and
             # Finishing show in full (Marcus Dec 4)
             g = QLinearGradient(r.x(), 0, r.x() + r.width() * 0.35, 0)
-            g.setColorAt(0, dim(BLACK, 255))
+            g.setColorAt(0, dim(BLACK, 140 if GLASS else 255))
             g.setColorAt(1, dim(BLACK, 0))
             p.fillRect(QRectF(r.x(), r.y(), r.width() * 0.35, r.height()), g)
         p.restore()

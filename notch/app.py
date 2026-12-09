@@ -330,6 +330,11 @@ class App:
         pa.triggered.connect(self.set_paste)
         m.addAction(pa)
 
+        ga = QAction("Frosted glass look", m, checkable=True)   # Marcus Dec 8
+        ga.setChecked(bool(self.cfg.get("glass", True)))
+        ga.triggered.connect(self.set_glass)
+        m.addAction(ga)
+
         if not area_cfg.has_config():          # only before setup, Marcus's menu stays the same
             m.addAction("Run setup (notes folder and areas)").triggered.connect(run_setup)
         st = QAction("Start with Windows", m, checkable=True)
@@ -614,10 +619,21 @@ class App:
     def apply_theme(self):
         mode = self.cfg.get("theme", "dark")
         light = mode == "light" or (mode == "auto" and windows_light())
-        changed = (light, self.cfg.get("pill_black", True)) != (self.win.light, self.win.pill_black)
+        glass_on = bool(self.cfg.get("glass", True))      # frosted glass, Marcus Dec 8
+        changed = ((light, self.cfg.get("pill_black", True), glass_on)
+                   != (self.win.light, self.win.pill_black, self.win.glass))
         self.win.light, self.win.pill_black = light, self.cfg.get("pill_black", True)
+        self.win.glass = glass_on
+        ui.set_glass(glass_on)
+        self.win.refresh_glass()          # cheap unless the wallpaper changed
         if changed:
             self.win.update()
+
+    def set_glass(self, on):
+        """Tray menu switch for the frosted glass look, saved to config.json."""
+        self.cfg["glass"] = bool(on)
+        save_config(self.cfg)
+        self.apply_theme()
 
     def screen_label(self):
         cur = self.cfg.get("screen", "main")
