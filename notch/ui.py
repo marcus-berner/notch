@@ -2858,7 +2858,7 @@ class NotchWindow(QWidget):
             return P + 34 + (len(self.set_countdowns()) + 1) * SET_ROW + 8 + P
         if self.set_page == "cards":
             return P + 34 + (len(FACES) - 1) * SET_ROW + 8 + P
-        return P + 24 + 28 + 10 + SET_TILE * 2 + 8 + 10 + 5 * SET_ROW + 8
+        return P + 24 + 28 + 10 + SET_TILE * 3 + 16 + 10 + 5 * SET_ROW + 8
 
     def gear(self, p, r, col):
         """Small cog, eight teeth round a ring."""
@@ -2896,6 +2896,23 @@ class NotchWindow(QWidget):
         elif kind == "startup":
             p.drawArc(QRectF(x + 1, y + 2, w - 2, h - 2), 120 * 16, -240 * 16)
             p.drawLine(QPointF(x + w / 2, y), QPointF(x + w / 2, y + h * 0.45))
+        elif kind == "sound":                  # speaker with two waves
+            sp = QPainterPath()
+            sp.moveTo(x, y + h * 0.35)
+            sp.lineTo(x + w * 0.25, y + h * 0.35)
+            sp.lineTo(x + w * 0.5, y + h * 0.1)
+            sp.lineTo(x + w * 0.5, y + h * 0.9)
+            sp.lineTo(x + w * 0.25, y + h * 0.65)
+            sp.lineTo(x, y + h * 0.65)
+            sp.closeSubpath()
+            p.drawPath(sp)
+            p.drawArc(QRectF(x + w * 0.45, y + h * 0.25, w * 0.3, h * 0.5), -60 * 16, 120 * 16)
+            p.drawArc(QRectF(x + w * 0.45, y + h * 0.05, w * 0.55, h * 0.9), -60 * 16, 120 * 16)
+        elif kind == "buzz":                   # mouse with buzz marks
+            p.drawRoundedRect(QRectF(x + w * 0.28, y + 1, w * 0.44, h - 2), w * 0.22, w * 0.22)
+            p.drawLine(QPointF(x + w / 2, y + 2), QPointF(x + w / 2, y + h * 0.35))
+            p.drawLine(QPointF(x + 1, y + h * 0.35), QPointF(x + 1, y + h * 0.65))
+            p.drawLine(QPointF(x + w - 1, y + h * 0.35), QPointF(x + w - 1, y + h * 0.65))
         elif kind == "night":
             path = QPainterPath()
             path.addEllipse(QRectF(x, y, w, h))
@@ -2990,7 +3007,9 @@ class NotchWindow(QWidget):
                  ("anyapp", "Any app", bool(cfg.get("dictate_anywhere"))),
                  ("paste", "Paste", cfg.get("paste", True)),
                  ("startup", "Startup", self.startup_on()),
-                 ("night", "Night jobs", today.get("night_on")))
+                 ("night", "Night jobs", today.get("night_on")),
+                 ("sound", "Sound", cfg.get("alert_sound", True)),        # when Claude needs you (Dec 11)
+                 ("buzz", "Mouse buzz", cfg.get("alert_buzz", True)))
         tw = (W - P * 2 - 16) / 3
         for i, (key, label, on) in enumerate(tiles):
             tr = QRectF(x + P + (i % 3) * (tw + 8), ty + (i // 3) * (SET_TILE + 8), tw, SET_TILE)
@@ -3007,7 +3026,7 @@ class NotchWindow(QWidget):
             p.setFont(font(11, QFont.Bold))
             p.drawText(QRectF(tr.x() + 11, tr.bottom() - 22, tw - 14, 16), Qt.AlignVCenter, label)
         # rows
-        ry = ty + SET_TILE * 2 + 8 + 10
+        ry = ty + SET_TILE * 3 + 16 + 10
         cities = ", ".join(c.name for c in (self.state.d.cities or [])) or "Not loaded"
         on_faces = [f for f in self.faces() if f != "song"]
         hide = f"{int(cfg.get('hide_after', HIDE_AFTER))} s" if cfg.get("auto_hide", True) else "Off"

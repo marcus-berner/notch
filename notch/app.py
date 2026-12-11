@@ -160,6 +160,10 @@ class App:
                                                                           usage=u))
         self.win.seen.connect(self.claude.mark_seen)
         self.claude.asks_changed.connect(lambda a: self.state.update(asks=a))
+        from .alert import Alerts                  # chime and mouse buzz when Claude needs you (Dec 11)
+        self.alerts = Alerts(self.cfg)
+        self.claude.changed.connect(lambda ts, pct, u: self.alerts.on_terminals(ts))
+        self.claude.asks_changed.connect(self.alerts.on_asks)
         self.claude.last = self.claude.last_asks = None
         self.claude.read()
         self.hand = Handoffs()
@@ -701,6 +705,11 @@ class App:
                     self.set_paste(not cfg.get("paste", True))
                 elif val == "startup":
                     set_startup(not STARTUP.exists())
+                elif val in ("sound", "buzz"):            # Dec 11, a test ring when turned on
+                    k = "alert_" + val
+                    cfg[k] = not cfg.get(k, True)
+                    if cfg[k]:
+                        self.alerts.fire(test=val)
                 elif val == "night":
                     on = (self.state.d.today or {}).get("night_on")
                     if on is not None:
