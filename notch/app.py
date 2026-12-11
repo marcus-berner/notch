@@ -549,6 +549,29 @@ class App:
             if not w.timer.isActive():
                 wrong.append("animation timer stopped")
                 w.timer.start(16)
+            # Paint check (Dec 10). The notch stayed open, on top and full
+            # opacity but drew nothing on screen. The tick calls update() at
+            # least once a second (Dec 10, was 120 ms), so 15 s with no paint means the window is
+            # stuck. Force a repaint, and at 30 s exit so run.pyw restarts it.
+            import time as _t
+            now = _t.monotonic()
+            if now - getattr(self, "alive_last", now) > 10:   # just woke from sleep, start fresh
+                w.painted_at = now
+            self.alive_last = now
+            quiet = now - getattr(w, "painted_at", now)
+            if quiet > 30:
+                log.warning("watchdog, no paint for %.0f s, restarting the notch", quiet)
+                logging.shutdown()
+                os._exit(3)                                 # the watcher sees a crash, restarts in 2 s
+            if quiet > 15:
+                wrong.append(f"no paint for {quiet:.0f} s")
+                w.repaint()
+            # the clock, dots and session % bubble always stays up (Marcus Dec 10)
+            d = self.state.d
+            if (d.session_pct is not None and not w.bub_on.t and not d.dictating
+                    and not d.asks and not (w.cap and w.cap.active)):
+                wrong.append("status bubble off")
+                w.relayout()
             if wrong:
                 log.warning("watchdog fixed %s (mails %d, mode %s/%s, shown %.2f)", ", ".join(wrong),
                             len(self.state.d.mails or []), w.pill.mode, w.bub.mode, w.shown.v)
@@ -765,8 +788,9 @@ class App:
         paste = self.cfg.get("paste", True)
         if paste:
             QTimer.singleShot(80, self.send_paste)
-        self.state.update(caption=text + ("   (pasted)" if paste else "   (copied)"), locked=False)
-        QTimer.singleShot(2500, lambda: self.state.d.caption.endswith(("(copied)", "(pasted)"))
+        n = len(text.split())                # "Pasted, 25 words", Marcus liked it (Dec 10)
+        self.state.update(caption=f"{'Pasted' if paste else 'Copied'}, {n} word{'s' if n != 1 else ''}", locked=False)
+        QTimer.singleShot(2500, lambda: self.state.d.caption.startswith(("Copied,", "Pasted,"))
                           and self.state.update(dictating=False, caption=""))
 
     def send_paste(self):

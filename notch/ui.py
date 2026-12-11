@@ -137,13 +137,14 @@ AREA_COLOR = {a.key: a.color for a in _AREAS}
 START_LETTERS = {a.key: a.letter for a in _AREAS}
 PILL ={"rest": (150, 36, 18), "open": (OPEN_W, OPEN_H_SONG, OPEN_PAD + ART_R),
         "hand": (OPEN_W, OPEN_H_EMPTY, OPEN_PAD + ART_R),
-        "cover": (36, 36, 18), "talk": (340, 44, 22),
+        "cover": (36, 36, 18), "talk": (440, 66, 24),
         "today": (OPEN_W, 0, OPEN_PAD + ART_R), "week": (OPEN_W, 0, OPEN_PAD + ART_R),
         "rem": (320, 0, OPEN_PAD + ART_R), "later": (320, 0, OPEN_PAD + ART_R), "set": (300, 0, OPEN_PAD + ART_R),
         "shelf": (300, 0, OPEN_PAD + ART_R), "toast": (150, 36, 18)}
 FACES = ("song", "hand", "rem", "later", "today", "week", "shelf")   # pages of the card, swipe or dots (rem Dec 6, shelf Dec 8)
 CARDS = ("open", "hand", "rem", "later", "today", "week", "shelf", "set")
 CLOSED = ("rest", "cover", "talk", "capdone", "dots", "alert", "mail", "toast")   # small pill shapes   # pill modes that are an open card
+TALK_W, TALK_H = 440, 66                 # dictation bar, two lines (was 380 by 44, Marcus Dec 10)
 REM_W, REM_ROW, REM_CAP = 440, 24, 22   # was 320, wider so more of each line shows (Marcus Dec 8)
 REM_W_WIDE, HAND_W_WIDE = 500, 330   # cards widen a little when opened up, like the token card (Marcus Dec 8)
 SET_W, SET_ROW, SET_TILE = 300, 28, 52    # Settings card, gear on the song card (Marcus Dec 6)     # Reminders card, next to Handoffs (Marcus Dec 6)
@@ -436,6 +437,7 @@ class NotchWindow(QWidget):
         self.mic_key = "Ctrl+Alt+M"        # set by app.py, named in the muted toast
         self.setAcceptDrops(True)
 
+        self.painted_at = time.monotonic()
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.PreciseTimer)
         self.timer.timeout.connect(self.tick)
@@ -602,7 +604,8 @@ class NotchWindow(QWidget):
             bm = "ask"
         elif d.dictating:
             pm, bm = "talk", None
-        elif self.hover == "bubble" and d.terminals and (needs or not d.mails):
+        elif (self.hover == "bubble" and (d.terminals or d.session_pct is not None or d.tokens)
+              and (needs or not d.mails)):   # usage and tokens show with 0 terminals (Marcus Dec 10)
             # a waiting mail keeps its bubble under the mouse so a click opens it
             pm, bm = "cover", ("stats" if self.bub_face == "stats" and d.tokens else "list")
             for t in d.terminals:
@@ -647,7 +650,7 @@ class NotchWindow(QWidget):
         if pm == "toast":
             w = self.chip_w(self.toast[0]) + 4
         if pm == "talk":
-            w = 380
+            w, h, r = TALK_W, TALK_H, 24     # two line captions, Marcus picked B plus A and C bits (Dec 10)
         if pm == "rest" and d.track.title:
             tw = QFontMetricsF(font(12, QFont.Bold)).horizontalAdvance(d.track.title)
             w = max(96, min(190, 38 + tw + 16))      # fits the title, no dead space (audit)
@@ -669,7 +672,7 @@ class NotchWindow(QWidget):
         elif bm == "ask":
             self.bub.target(ASK_W, ASK_H, 26)
         elif bm == "list":
-            rows = min(len(d.terminals), LIST_MAX_ROWS)
+            rows = min(len(d.terminals), LIST_MAX_ROWS) or 1     # 0 terminals keeps one quiet line
             extra = TOKENS_H + FOOT + 4 if d.tokens else 0      # token strip and page dots (Dec 5)
             self.bub.target(BUBBLE_LIST_W, self.list_head() + rows * LIST_ROW + 12 + extra, 28)
         elif bm == "stats":
@@ -874,7 +877,10 @@ class NotchWindow(QWidget):
         partying = self.step_party(dt, now)
         if partying:
             self.last_near = now
-        self.update()
+        # at rest (slow 120 ms poll) nothing moves, so draw once a second, not 8 times
+        # (Marcus Dec 10, efficiency pass). Any change goes back to 16 ms first.
+        if self.timer.interval() < 120 or now - getattr(self, "painted_at", 0) >= 1.0:
+            self.update()
         idle = not (self.pill.busy() or self.bub.busy() or self.bub_on.busy()
                     or self.shown.busy())
         flashing = (time.monotonic() - self.flash[1] < 1.8 or self.undo_active()
@@ -1100,7 +1106,7 @@ class NotchWindow(QWidget):
                 self.shelf.emit("remove", items[i]["path"])
         elif name == "agenda":
             self.act.emit("calendar", "")
-        elif name.startswith(("ledit:", "lcancel:", "lnow:", "lopen:")):    # Later card (Dec 6)
+        elif name.startswith(("ledit:", "lcancel:", "lnow:", "lopen:", "lclear:")):    # Later card (Dec 6)
             kind, jid = name.split(":", 1)
             self.later.emit(kind[1:], jid)
         elif name == "rundo":
@@ -1205,6 +1211,7 @@ class NotchWindow(QWidget):
 
     # ---- painting -------------------------------------------------------
     def paintEvent(self, _):
+        self.painted_at = time.monotonic()   # paint check in app.check_alive (Dec 10)
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.TextAntialiasing)
@@ -1313,14 +1320,21 @@ class NotchWindow(QWidget):
 
     def feed_live(self):
         """Tell the live grab thread where the notch is, and pause it while
-        the notch is hidden or the glass is off."""
-        if self.glass and self.isVisible() and self.shown.v > 0.01:
+        the notch is hidden, the glass is off, or nothing moves (the slow 120 ms
+        poll, no hover). The last frame stays, so the tint just holds still
+        (Marcus Dec 10, saves about 3% of a core)."""
+        resting = self.timer.interval() >= 120
+        if self.glass and self.isVisible() and self.shown.v > 0.01 and not resting:
             r = wintypes.RECT()
             if ctypes.windll.user32.GetWindowRect(int(self.winId()), ctypes.byref(r)):
                 self.live.rect = (r.left, r.top, r.right - r.left, r.bottom - r.top)
                 self.live.logical = (self.width(), self.height())
+                if not self.live.on.is_set():
+                    log.info("glass live grab on")
                 self.live.on.set()
         else:
+            if self.live.on.is_set():
+                log.info("glass live grab paused")
             self.live.on.clear()
 
     def draw_glass(self, p, path, rect, t, shape):
@@ -1471,17 +1485,13 @@ class NotchWindow(QWidget):
         elif mode in ("inboxA", "inboxB"):
             self.draw_inbox(p, r, getattr(self, "inbox_faces", {}).get(mode), mode == self.pill.mode)
         elif mode == "talk":
-            pulse = 0.55 + 0.45 * math.sin((time.monotonic() - self.t0) * 5)
-            c = QColor(RED)
-            c.setAlphaF(pulse)
-            p.setBrush(c)
-            p.setPen(Qt.NoPen)
-            p.drawEllipse(QRectF(x + 16, y + 18.5, 7, 7))
+            cy = y + r.height() / 2
+            cap = d.caption or ""
+            busy = not cap or cap == "Finishing..." or cap.startswith(("Pasted,", "Copied,"))
+            self.wave(p, x + 16, cy, live=not busy)
             # padlock icon, open while holding, closed once locked (Marcus Dec 4)
-            self.padlock(p, QRectF(x + r.width() - 30, y + 13, 16, 18), d.locked)
-            right = 38
-            self.ticker(p, QRectF(x + 32, y, r.width() - 32 - right, 44),
-                        d.caption or "Listening")
+            self.padlock(p, QRectF(x + r.width() - 30, cy - 9, 16, 18), d.locked)
+            self.captions(p, QRectF(x + 44, y + 11, r.width() - 44 - 38, r.height() - 22), cap)
 
     def draw_open(self, p, x, y):
         """The song card. Song row, controls, volume and share, then weather.
@@ -1957,20 +1967,18 @@ class NotchWindow(QWidget):
             p.setFont(font(11))
             fm = QFontMetricsF(p.font())
             done = st in ("done", "failed")
-            if done and j.get("session"):
-                self.buttons[f"lopen:{j['id']}"] = rect      # the whole Done row opens the chat
             if hov:
-                acts = ([("open chat", f"lopen:{j['id']}")] if done and j.get("session") else
+                acts = (([("open chat", f"lopen:{j['id']}")] if j.get("session") else [])
+                        + [("clear", f"lclear:{j['id']}")] if done else
                         [("edit", f"ledit:{j['id']}"), ("cancel", f"lcancel:{j['id']}"), ("now", f"lnow:{j['id']}")]
                         if st == "waiting" else [("cancel", f"lcancel:{j['id']}")] if st == "busy" else [])
                 ax = x + W - P
                 for label, key in reversed(acts):
                     aw = fm.horizontalAdvance(label)
                     ar = QRectF(ax - aw - 4, ry, aw + 8, LATER_ROW)
-                    if not done:
-                        self.buttons[key] = ar
-                    on = ar.contains(m) or done
-                    p.setPen((RED if label == "cancel" else BLUE) if on else MUTED)
+                    self.buttons[key] = ar
+                    on = ar.contains(m) or (done and label != "clear")
+                    p.setPen((RED if label in ("cancel", "clear") else BLUE) if on else MUTED)
                     p.drawText(QRectF(ax - aw, ry, aw + 2, LATER_ROW), Qt.AlignVCenter, label)
                     ax -= aw + 12
                 right = x + W - P - ax + 4
@@ -1988,6 +1996,8 @@ class NotchWindow(QWidget):
                 p.setPen(RED if st == "failed" else SECONDARY)
                 p.drawText(QRectF(x + W - P - lw, ry, lw + 2, LATER_ROW), Qt.AlignVCenter, side)
                 right = lw + 8
+            if done and j.get("session"):        # after clear, so clear wins its own spot
+                self.buttons.setdefault(f"lopen:{j['id']}", rect)   # rest of the Done row opens the chat
             p.setFont(font(12))
             p.setPen(WHITE if hov else MUTED)
             name = j.get("chat_name") or ""
@@ -2213,8 +2223,12 @@ class NotchWindow(QWidget):
                         p.setFont(font(12, family=MONO))
                 p.setPen(MUTED)
                 self.text(p, QRectF(tx, ry + 17, min(tw, W - P - kw - (tx - x)), 18), t.task)
+            if not d.terminals:
+                p.setPen(MUTED)
+                p.setFont(font(12))
+                p.drawText(QRectF(x + P, y + head, W - P * 2, 18), Qt.AlignVCenter, "No terminals open")
             if d.tokens:
-                self.draw_tokens(p, x, y + head + min(len(d.terminals), LIST_MAX_ROWS) * LIST_ROW + 4)
+                self.draw_tokens(p, x, y + head + (min(len(d.terminals), LIST_MAX_ROWS) or 1) * LIST_ROW + 4)
                 self.bubble_dots_foot(p, r, "list")
 
     def draw_tokens(self, p, x, ty):
@@ -3845,6 +3859,79 @@ class NotchWindow(QWidget):
         else:
             tri([(7, 4), (7, 20), (20, 12)])
         p.fillPath(path, WHITE)
+
+    def wave(self, p, x, cy, live=True):
+        """Five red bars that move while listening, grey and still once it is
+        finishing (Marcus liked the moving voice bars, Dec 10)."""
+        t = time.monotonic() - self.t0
+        p.setPen(Qt.NoPen)
+        p.setBrush(RED if live else SECONDARY)
+        for i, (sp, ph) in enumerate(((7.0, 0.0), (8.3, 1.3), (6.4, 2.6), (9.0, 0.7), (7.3, 3.6))):
+            hgt = 4 + 12 * (0.5 + 0.5 * math.sin(t * sp + ph)) if live else 4
+            p.drawRoundedRect(QRectF(x + i * 5, cy - hgt / 2, 3, hgt), 1.5, 1.5)
+
+    def captions(self, p, r, s):
+        """Two line live captions (Dec 10). New words fade up into place, older
+        lines roll up and fade, the last 3 words stay grey while they can still
+        change, white ones are locked. At the end a green "Pasted, 25 words"."""
+        now = time.monotonic()
+        p.save()
+        p.setClipRect(r.adjusted(0, -4, 0, 4), Qt.IntersectClip)
+        p.setFont(font(14))
+        fm = QFontMetricsF(p.font())
+        LH = 22.0
+        if not s or s == "Finishing..." or s.startswith(("Pasted,", "Copied,")):
+            p.setPen(GREEN if s.startswith(("Pasted,", "Copied,")) else SECONDARY)
+            p.drawText(r, Qt.AlignVCenter | Qt.AlignLeft, s or "Listening")
+            self.cap_words, self.cap_scroll = [], 0.0
+            p.restore()
+            return
+        # words that changed since the last caption get a fresh fade in
+        old = getattr(self, "cap_words", [])
+        words = s.split()
+        born = []
+        for i, w in enumerate(words):
+            born.append(old[i][1] if i < len(old) and old[i][0] == w else now)
+            if born[-1] == now and i < len(old):
+                old = old[:i]                    # everything after a change is new too
+        self.cap_words = list(zip(words, born))
+        # wrap into lines
+        sp = fm.horizontalAdvance(" ")
+        lines, cur, cw = [], [], 0.0
+        for i, w in enumerate(words):
+            ww = fm.horizontalAdvance(w)
+            if cur and cw + sp + ww > r.width():
+                lines.append(cur)
+                cur, cw = [], 0.0
+            wx = cw + sp if cur else 0.0
+            cur.append((i, w, wx))
+            cw = wx + ww
+        if cur:
+            lines.append(cur)
+        # roll up smoothly to the newest two lines
+        target = max(0, len(lines) - 2) * LH
+        last = getattr(self, "cap_t", now)
+        self.cap_t = now
+        sc = getattr(self, "cap_scroll", 0.0)
+        sc += (target - sc) * min(1.0, (now - last) * 12)
+        if abs(target - sc) < 0.3:
+            sc = target
+        self.cap_scroll = sc
+        top = r.y() if len(lines) > 1 else r.center().y() - LH / 2
+        live_from = len(words) - 3
+        for li, line in enumerate(lines):
+            ly = top + li * LH - sc
+            if ly < r.y() - LH or ly > r.bottom():
+                continue
+            fade = max(0.0, min(1.0, (ly - r.y() + LH) / LH))   # the line rolling off the top fades
+            for i, w, wx in line:
+                k = min(1.0, (now - born[i]) / 0.2)
+                e = 1 - (1 - k) ** 3
+                c = QColor(WHITE)
+                c.setAlphaF(fade * e * (0.5 if i >= live_from else 1.0))
+                p.setPen(c)
+                p.drawText(QPointF(r.x() + wx, ly + (1 - e) * 5 + LH / 2 + fm.ascent() / 2 - 1.5), w)
+        p.restore()
 
     def ticker(self, p, r, s):
         """Captions slide left like a teleprompter, newest words on the right."""

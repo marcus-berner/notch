@@ -39,7 +39,7 @@ Right click the small black pill icon in the tray for Screen, Preview states, St
 - Hidden from screen share, recordings and screenshots (SetWindowDisplayAffinity). Hides fully while the screen is mirrored to a TV or projector.
 - Dictation pastes at the cursor when done (tray switch "Paste when done"). The accurate model reads pieces at pauses while he talks. Medium.en costs about 5 s per use on this CPU whatever the length (Whisper always works on a 30 s block), small.en about 2 s.
 
-- Dictation final text uses the local medium.en model.
+- Dictation final text goes to Groq (whisper-large-v3, about 1 s), key in `.env` as GROQ_API_KEY. Falls back to local medium.en if Groq fails or there is no key.
 - Terminal rows use the chat title VS Code shows (ai-title or custom-title lines in the chat history), not the folder name.
 - Nothing playing at rest is just the Spotify logo in a small circle.
 - Start with Windows turned on Dec 4 (Startup\Notch.lnk runs .venv pythonw run.pyw). Turn it off from the tray menu.

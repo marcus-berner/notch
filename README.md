@@ -117,7 +117,7 @@ Setup writes them to `capture_config.json` and adds a `## <Area>` heading to `Ta
 
 ![Week](docs/week.png)
 
-**Dictation.** Hold Ctrl+Win to talk. Live captions show in the notch, and when you let go the final text is pasted at the cursor. It runs locally with faster-whisper, and your area names help it spell your words right.
+**Dictation.** Hold Ctrl+Win to talk. Live captions show in the notch, and when you let go the final text is pasted at the cursor. Live captions run locally with faster-whisper. With a free Groq key (GROQ_API_KEY in a .env file) the final text comes from Groq's whisper-large-v3, faster and more accurate. Without one it stays fully local. Your area names help it spell your words right.
 
 ## How it's built
 
@@ -149,7 +149,7 @@ notch/
   mail.py        reply alerts from Gmail
   inbox.py       Gmail over IMAP for the swipe card
   sound.py       one-tap Bluetooth and output switching
-  dictation.py   hold to talk, faster-whisper
+  dictation.py   hold to talk, faster-whisper live, Groq final
   week.py        time tracker
   capture/
     parse.py       typed line to a plan
@@ -199,4 +199,4 @@ I designed this and built it with Claude Code as my pair programmer, over about 
 
 ## Privacy
 
-Nothing leaves your machine except the weather request, the session limit check against your own Claude login, and, if you turn it on, your own Gmail over IMAP. The week log, token totals, captures and settings are local files.
+Nothing leaves your machine except the weather request, the session limit check against your own Claude login, and, if you turn them on, your own Gmail over IMAP and dictation audio sent to Groq for the final text. The week log, token totals, captures and settings are local files.

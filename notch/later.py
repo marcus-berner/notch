@@ -259,6 +259,8 @@ if QObject is not object:
                 return
             if kind == "cancel" and j["status"] in ("waiting", "busy"):
                 update(jid, status="cancelled")
+            elif kind == "clear" and j["status"] in ("done", "failed"):
+                update(jid, status="cleared")    # off the Done list, the file stays (Marcus Dec 10)
             elif kind == "now" and j["status"] == "waiting":
                 update(jid, when=datetime.now().isoformat(timespec="minutes"))
             self.log(f"later {kind} {jid}")

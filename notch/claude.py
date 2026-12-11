@@ -139,8 +139,8 @@ class Claude(QObject):
         except Exception:
             log.exception("claude read")
         pct, reset, week = read_usage(now)
-        if not self.code_open:               # status only while VS Code or Claude is open
-            terms, pct, reset, week = [], None, None, None
+        if not self.code_open:               # rows only while VS Code or Claude is open,
+            terms = []                       # usage and tokens stay up with 0 terminals (Marcus Dec 10)
         usage = {"reset": reset, "week": week}
         sig = ([(t.id, t.area, t.task, t.status, t.seen, t.size) for t in terms], pct, reset, week)
         if sig != self.last:

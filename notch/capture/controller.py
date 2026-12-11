@@ -168,6 +168,11 @@ class Capture:
             return "countdown", {"label": tidy(label), "date": d}
         if first.lower() == "city" and self.setting_cb:
             return "city", {"name": rest.strip(), "slot": self.city_slot}
+        if first.lower() == "word":              # dictation word list (Dec 10)
+            from .. import words
+            got = words.parse(rest)
+            if got:
+                return "word", {"word": got[0], "heard": got[1]}
         return None
 
     def task_line(self, text: str, hint: str = ""):
@@ -187,7 +192,10 @@ class Capture:
     def chips(self) -> list[Chip]:
         cmd = self.setting_cmd()
         if cmd:
-            out = [Chip("Countdown" if cmd[0] == "countdown" else "Weather", "#BF5AF2", True)]
+            name = {"countdown": "Countdown", "city": "Weather", "word": "Dictation word"}[cmd[0]]
+            out = [Chip(name, "#BF5AF2", True)]
+            if cmd[0] == "word":
+                out.append(Chip(cmd[1]["word"], "#D1D1D6"))
             if cmd[0] == "countdown" and cmd[1]["date"]:
                 out.append(Chip(fmt_day(cmd[1]["date"]), "#D1D1D6"))
             return out
@@ -413,7 +421,12 @@ class Capture:
             if kind == "city" and not data["name"]:
                 return ""
             try:
-                msg = self.setting_cb(kind, data)
+                if kind == "word":
+                    from .. import words
+                    msg = words.add(data["word"], data["heard"])
+                    self.log(f"capture word {data['word']!r} heard {data['heard']!r}")
+                else:
+                    msg = self.setting_cb(kind, data)
             except Exception as e:
                 self.log(f"setting from capture failed: {e}")
                 msg = None
