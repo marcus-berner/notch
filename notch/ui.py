@@ -400,6 +400,12 @@ class NotchWindow(QWidget):
         self.face = "song"                 # song or hand, which side of the open card
         self.open_area = None              # the one Handoffs area unfolded
         self.hand_all = False              # Open all on the Handoffs card (Dec 8)
+        self.hand_open = None              # blurb id opened by a click, Start and Copy (Dec 18)
+        self.hand_scroll, self.hand_scroll_max = 0.0, 0.0   # scroll inside the opened blurb (Dec 18)
+        self.hand_scroll_to = 0.0          # smooth scroll eases hand_scroll toward this (Marcus Dec 18)
+        self.hand_scroll_timer = QTimer(self)
+        self.hand_scroll_timer.setInterval(16)
+        self.hand_scroll_timer.timeout.connect(self.hand_scroll_step)
         self.undo_info = None              # (blurb id, label, time) after a copy
         self.wheel_acc, self.wheel_last, self.wheel_armed = 0.0, 0.0, True
         self.sound_open = False            # device row under the volume, toggled by the button
@@ -622,6 +628,7 @@ class NotchWindow(QWidget):
             pm = "toast"
         if pm not in CARDS:           # closed card starts on the song side again
             self.face, self.open_area, self.sound_open = "song", None, False
+            self.hand_open = None
             self.set_page = None
             self.hold_h = 0.0
 
@@ -785,14 +792,20 @@ class NotchWindow(QWidget):
         groups = self.hand_groups()
         if self.open_area not in [a for a, _ in groups]:
             self.open_area = None
+        open_set = {a for a, _ in groups} if self.hand_all else {self.open_area}
+        ob = next((b for a, its in groups if a in open_set for b in its
+                   if b.get("id") == self.hand_open), None)
+        if ob is None:
+            self.hand_open = None
+        oh = self.hand_open_h(ob) if ob else HAND_ROW
         rows, y = [], P + HAND_HEAD
         self.sec_h = HAND_SEC
         if not groups:
             return P + HAND_HEAD + 40 + FOOT + 8, rows
-        avail = WIN_H - TOP - 4 - (P + HAND_HEAD + FOOT + 12)
+        # the opened blurb takes its extra height first, the rest is shared
+        avail = WIN_H - TOP - 4 - (P + HAND_HEAD + FOOT + 12) - (oh - HAND_ROW)
         n = len(groups)
         # open all (Marcus Dec 8) unfolds every area, else just the one clicked
-        open_set = {a for a, _ in groups} if self.hand_all else {self.open_area}
         need = sum(len(its) * HAND_ROW + 4 for a, its in groups if a in open_set)
         # open areas get room for every blurb, the area rows shrink to make it
         self.sec_h = sec = max(22, min(HAND_SEC, (avail - need) // n))
@@ -815,12 +828,31 @@ class NotchWindow(QWidget):
             rows.append(("sec", (a, items), y))
             y += sec
             if a in take:
-                for b in list(reversed(items))[:max(1, take[a]) if a == self.open_area else take[a]]:
+                shown = list(reversed(items))[:max(1, take[a]) if a == self.open_area else take[a]]
+                if ob is not None and ob in items and ob not in shown and shown:
+                    shown[-1] = ob                      # keep the opened one in view
+                for b in shown:
                     rows.append(("blurb", b, y))
-                    y += HAND_ROW
+                    y += oh if b is ob else HAND_ROW
                 if take[a] or a == self.open_area:
                     y += 4
         return y + FOOT + 12, rows
+
+    def hand_open_text(self, b):
+        """Blurb body for the opened row, the /start line left out (the title says it)."""
+        lines = (b.get("text") or "").splitlines()
+        if lines and lines[0].startswith("/start"):
+            first = lines[0].split(".", 1)
+            lines[0] = first[1].strip() if len(first) > 1 else ""
+        return "\n".join(l for l in lines if l.strip())
+
+    def hand_open_h(self, b):
+        """Height of an opened blurb, title, up to 10 lines of text, then the buttons."""
+        w = self.hand_w() - OPEN_PAD * 2 - 17
+        fm = QFontMetricsF(font(11))
+        th = min(10 * fm.lineSpacing(), fm.boundingRect(
+            QRectF(0, 0, w, 2000), Qt.TextWordWrap, self.hand_open_text(b)).height())
+        return 6 + 20 + 4 + th + 10 + 26 + 8
 
     def hand_w(self):
         """Handoffs card grows wider once areas are open, so titles fit (Marcus Dec 8)."""
@@ -1064,9 +1096,25 @@ class NotchWindow(QWidget):
             hid = name[5:]
             b = next((b for b in self.state.d.handoffs if b.get("id") == hid), None)
             if b:
-                label = f"{AREA_NAME.get(b.get('area'), '')}, {b.get('title', '')}"
+                label = f"Copied {AREA_NAME.get(b.get('area'), '')}, {b.get('title', '')}"
                 self.undo_info = (hid, label, time.monotonic())
+                self.hand_open = None
                 self.handoff.emit("copy", hid)
+        elif name.startswith("hstart:"):          # Start, a new chat with the blurb typed in (Dec 18)
+            hid = name[7:]
+            b = next((b for b in self.state.d.handoffs if b.get("id") == hid), None)
+            if b:
+                label = f"Started {AREA_NAME.get(b.get('area'), '')}, {b.get('title', '')}"
+                self.undo_info = (hid, label, time.monotonic())
+                self.hand_open = None
+                self.handoff.emit("start", hid)
+        elif name.startswith("hopen:"):
+            hid = name[6:]
+            self.hand_open = None if self.hand_open == hid else hid
+            self.hand_scroll = self.hand_scroll_to = 0.0
+            self.relayout()
+        elif name == "pasteback":
+            self.handoff.emit("paste", "")
         elif name.startswith("start:"):
             self.act.emit("start", name[6:])
         elif name.startswith("journal:"):
@@ -1147,11 +1195,21 @@ class NotchWindow(QWidget):
         on_bubble = self.hover == "bubble" and self.bub.mode in ("list", "stats")
         if self.pill.mode not in CARDS and not on_bubble:
             return
+        d = e.angleDelta()
+        # an opened handoff scrolls its text up and down, a sideways swipe still flips (Dec 18)
+        if (not on_bubble and self.face == "hand" and self.hand_open
+                and abs(d.y()) > abs(d.x()) and self.hand_scroll_max > 0):
+            px = e.pixelDelta().y()               # trackpads give pixels, follow them 1 to 1
+            step = px if px else QFontMetricsF(font(11)).lineSpacing() * 3 * d.y() / 120
+            self.hand_scroll_to = min(max(self.hand_scroll_to - step, 0.0), self.hand_scroll_max)
+            self.wheel_last = time.monotonic()
+            if not self.hand_scroll_timer.isActive():
+                self.hand_scroll_timer.start()
+            return
         now = time.monotonic()
         if now - self.wheel_last > 0.3:
             self.wheel_acc, self.wheel_armed = 0.0, True
         self.wheel_last = now
-        d = e.angleDelta()
         self.wheel_acc += d.x() if abs(d.x()) > abs(d.y()) else d.y()
         if self.wheel_armed and abs(self.wheel_acc) >= 60:
             self.wheel_armed = False
@@ -1162,6 +1220,16 @@ class NotchWindow(QWidget):
                     self.relayout()
             else:
                 self.flip(step=-1 if self.wheel_acc > 0 else 1)
+
+    def hand_scroll_step(self):
+        """Ease toward the target each frame, like iOS, a wheel notch glides (Dec 18)."""
+        gap = self.hand_scroll_to - self.hand_scroll
+        if abs(gap) < 0.5 or not self.hand_open:
+            self.hand_scroll = self.hand_scroll_to if self.hand_open else 0.0
+            self.hand_scroll_timer.stop()
+        else:
+            self.hand_scroll += gap * 0.25
+        self.update()
 
     def mouseDoubleClickEvent(self, e):
         if self.cap and self.cap.active and self.cap.mode != "inbox":
@@ -1602,7 +1670,7 @@ class NotchWindow(QWidget):
             p.setPen(MUTED)
             p.setFont(font(11))
             self.text(p, QRectF(r.x() + P, cy - 10, r.width() - P * 2 - 48, 20),
-                      "Copied " + self.undo_info[1])
+                      self.undo_info[1])
             return
         cx = r.center().x()
         p.setPen(Qt.NoPen)
@@ -1614,13 +1682,23 @@ class NotchWindow(QWidget):
             self.buttons[f"face:{f}"] = QRectF(dx - 6, cy - 11, 12, 22)
 
     def draw_hand(self, p, r):
-        """Handoffs card. Areas fold, one opens at a time, click a blurb to copy it."""
+        """Handoffs card. Areas fold, one opens at a time. Click a blurb to open it
+        (whole text, Start and Copy, Marcus Dec 18), or click copy on its row."""
         self.buttons, self.slider = {}, None
         x, y, W, P = r.x(), r.y(), r.width(), OPEN_PAD     # follows the card as it widens
         items = self.state.d.handoffs
         p.setPen(WHITE)
         p.setFont(font(14, QFont.Bold))
         p.drawText(QRectF(x + P, y + P - 4, 120, 22), Qt.AlignVCenter | Qt.AlignLeft, "Handoffs")
+        # Paste back, puts a copied blurb back on the card (Marcus Dec 14)
+        tw = QFontMetricsF(p.font()).horizontalAdvance("Handoffs")
+        p.setFont(font(11, QFont.Bold))
+        pw = QFontMetricsF(p.font()).horizontalAdvance("Paste back")
+        pr = QRectF(x + P + tw + 10, y + P - 4, pw + 8, 22)
+        self.buttons["pasteback"] = pr
+        p.setPen(BLUE if pr.contains(QPointF(self.mapFromGlobal(QCursor.pos()))) else SECONDARY)
+        p.drawText(pr, Qt.AlignCenter, "Paste back")
+        p.setPen(WHITE)
         if items:
             self.badge(p, x + W - P, y + P + 7, str(len(items)))
         self.caption(p, QRectF(x + P, y + P + 22, 120, 14), "New chat")
@@ -1667,18 +1745,66 @@ class NotchWindow(QWidget):
                 nw = QFontMetricsF(p.font()).horizontalAdvance(name)
                 self.badge(p, x + P + 17 + nw + 8, ry + self.sec_h / 2, str(len(its)), left=True)
                 self.chevron(p, x + W - P - 6, ry + self.sec_h / 2, self.hand_all or a == self.open_area)
+            elif data.get("id") == self.hand_open:   # opened, whole blurb, Start and Copy (Dec 18)
+                hid = data.get("id")
+                oh = self.hand_open_h(data)
+                rect = QRectF(x + P - 6, ry, W - P * 2 + 12, oh)
+                p.setPen(Qt.NoPen)
+                p.setBrush(FILL)
+                p.drawRoundedRect(rect.adjusted(0, 1, 0, -1), 10, 10)
+                tw = W - P * 2 - 17
+                p.setPen(WHITE)
+                p.setFont(font(12, QFont.Bold))
+                self.text(p, QRectF(x + P + 17, ry + 6, tw, 20), data.get("title") or "Handoff")
+                body = self.hand_open_text(data)
+                p.setFont(font(11))
+                p.setPen(SECONDARY)
+                fm = QFontMetricsF(p.font())
+                th = min(10 * fm.lineSpacing(),
+                         fm.boundingRect(QRectF(0, 0, tw, 2000), Qt.TextWordWrap, body).height())
+                full = fm.boundingRect(QRectF(0, 0, tw, 4000), Qt.TextWordWrap, body).height()
+                self.hand_scroll_max = max(0.0, full - th)     # the wheel scrolls the rest (Dec 18)
+                self.hand_scroll = min(self.hand_scroll, self.hand_scroll_max)
+                self.hand_scroll_to = min(self.hand_scroll_to, self.hand_scroll_max)
+                p.save()
+                p.setClipRect(QRectF(x + P + 17, ry + 30, tw, th))
+                p.drawText(QRectF(x + P + 17, ry + 30 - self.hand_scroll, tw, 4000),
+                           Qt.TextWordWrap | Qt.AlignLeft, body)
+                p.restore()
+                if self.hand_scroll_max > 0:                   # thin scroll bar at the right edge
+                    bar = max(18.0, th * th / full)
+                    top = ry + 30 + (th - bar) * self.hand_scroll / self.hand_scroll_max
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(GREY)
+                    p.drawRoundedRect(QRectF(x + W - P + 1, top, 3, bar), 1.5, 1.5)
+                by = ry + 30 + th + 10
+                bx = x + P + 17
+                p.setFont(font(12, QFont.Bold))
+                for label, key, c in (("Start", f"hstart:{hid}", WHITE), ("Copy", f"copy:{hid}", BLUE)):
+                    bw = QFontMetricsF(p.font()).horizontalAdvance(label) + 22
+                    br = QRectF(bx, by, bw, 26)
+                    self.buttons[key] = br
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(tint(46 if br.contains(m) else 22))
+                    p.drawRoundedRect(br, 13, 13)
+                    p.setPen(c)
+                    p.drawText(br, Qt.AlignCenter, label)
+                    bx += bw + 8
+                self.buttons[f"hopen:{hid}"] = QRectF(rect.x(), rect.y(), rect.width(), by - rect.y() - 2)
             else:
                 rect = QRectF(x + P - 6, ry, W - P * 2 + 12, HAND_ROW)
-                self.buttons[f"copy:{data.get('id')}"] = rect
                 hov = rect.contains(m)
                 if hov:
                     p.setPen(Qt.NoPen)
                     p.setBrush(FILL)
                     p.drawRoundedRect(rect.adjusted(0, 1, 0, -1), 8, 8)
                 p.setFont(font(11))
-                hint = "copy"
+                hint = "copy"                        # quick copy stays on the word, the row opens it
                 hw = QFontMetricsF(p.font()).horizontalAdvance(hint)
-                p.setPen(GREEN if hov else GREY)
+                hr = QRectF(x + W - P - hw - 6, ry, hw + 12, HAND_ROW)
+                self.buttons[f"copy:{data.get('id')}"] = hr
+                self.buttons[f"hopen:{data.get('id')}"] = rect
+                p.setPen((BLUE if hr.contains(m) else GREEN) if hov else GREY)
                 p.drawText(QRectF(x + W - P - hw, ry, hw + 2, HAND_ROW), Qt.AlignVCenter, hint)
                 p.setPen(WHITE if hov else MUTED)
                 p.setFont(font(12))

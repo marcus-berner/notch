@@ -591,15 +591,25 @@ class App:
         self.media.control(name)
 
     def on_handoff(self, what, hid):
-        """Copy a blurb whole (the /start line is in it) and take it off the card,
-        or put it back on Undo."""
+        """Copy a blurb whole (the /start line is in it), or Start a new chat with it
+        typed in, and take it off the card. Undo puts it back."""
         if what == "copy":
             b = next((b for b in self.state.d.handoffs if b.get("id") == hid), None)
             if b:
                 self.qt.clipboard().setText(b["text"])
                 self.hand.use(hid)
+        elif what == "start":                       # Start, like a reminder's (Marcus Dec 18)
+            b = next((b for b in self.state.d.handoffs if b.get("id") == hid), None)
+            if b:
+                self.qt.clipboard().setText(b["text"])
+                self.new_chat(b["text"])
+                self.hand.use(hid)
+                log.info("handoff start %s %s", b.get("area"), b.get("title", "")[:60])
         elif what == "undo":
             self.hand.undo(hid)
+        elif what == "paste":                       # Paste back (Marcus Dec 14)
+            msg = self.hand.paste_back(self.qt.clipboard().text())
+            self.win.show_toast(msg or "Clipboard is not a handoff", "ok" if msg else "warn")
 
     # ---- mic mute key and Shelf (Dec 8) ------------------------------------------
     def toggle_mic(self):

@@ -203,6 +203,12 @@ def main():
 
     sid = data.get("session_id") or "unknown"
     f = TERMS / f"{sid}.json"
+    if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk"):
+        # Background runs (claude -p, the 8:01 recap, Night Shift) have no VS Code
+        # tab, so a row for them could never open on click (Marcus Dec 18)
+        if f.exists():
+            f.unlink()
+        return
     if event == "end":
         if f.exists():
             f.unlink()

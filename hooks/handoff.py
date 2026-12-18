@@ -10,14 +10,15 @@ The blurb is always saved to %LOCALAPPDATA%\\notch\\handoffs. If the notch is
 not running, it also goes on the clipboard and Sticky Notes opens (the old
 step), and the script says so. Standard library only, any Python works.
 
-One card per job (Marcus, Dec 8). If the area already has waiting blurbs the
-script does not save. It prints them so the caller can merge what is still
-open into the new blurb, then rerun with
+One card per job (Marcus, Dec 8). Since Dec 14 it always saves. Waiting blurbs
+in the same area 5+ days old are auto retired (restorable). Fresher ones are
+printed after the save so the caller can retire what the new card covers.
     --replaces ID[,ID]   the new blurb covers these, they move to used
-    --keep               the other waiting ones are different jobs, keep them
+    --keep               the other waiting ones are different jobs, do not list them
 Cleanup without a new blurb
     handoff.py --list [area]      waiting blurbs with their age, 5+ days flagged STALE
     handoff.py --retire ID[,ID]   move done or stale blurbs to used
+    handoff.py --restore ID[,ID]  move used blurbs back to the card
 Retired blurbs go to handoffs/used with a used.log line, never deleted.
 """
 import ctypes
@@ -143,6 +144,21 @@ def main():
         print(f"{len(items)} waiting")
         show(items)
         return
+    if args[:1] == ["--restore"]:              # put used blurbs back on the card (Dec 14)
+        if len(args) < 2:
+            raise SystemExit("give the ids, comma separated (see handoffs/used)")
+        folder, n = DIR / "handoffs", 0
+        for hid in [i.strip() for i in ",".join(args[1:]).split(",") if i.strip()]:
+            try:
+                os.replace(folder / "used" / f"{hid}.json", folder / f"{hid}.json")
+            except FileNotFoundError:
+                print(f"not in used, skipped {hid}")
+                continue
+            with open(folder / "used" / "used.log", "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"t": time.time(), "what": "restored", "id": hid}) + "\n")
+            n += 1
+        print(f"restored {n}, back on the Handoffs card")
+        return
     if args[:1] == ["--retire"]:
         if len(args) < 2:
             raise SystemExit("give the ids, comma separated")
@@ -168,17 +184,22 @@ def main():
     text = sys.stdin.read()
     if not text.strip():
         raise SystemExit("no blurb text on stdin")
-    others = [d for d in waiting(area) if d["id"] not in [r.strip() for r in replaces]]
-    if others and not keep:
-        print(f"NOT SAVED. {area} already has {len(others)} waiting handoff(s), shown below.")
-        print("Merge whatever is still open into your blurb and drop what is done or stale.")
-        print("Then rerun with --replaces ID[,ID] for the ones it covers, plus --keep if the rest are other jobs.")
-        show(others)
-        raise SystemExit(2)
+    # Dec 14 stack review, never refuse (12 refusals in 100 chats). Save first,
+    # auto retire 5+ day old blurbs in this area, then list fresh ones to fold.
     hid, full = save(area, title, text)
     if replaces:
         done = retire(replaces, f"replaced by {hid}")
         print(f"replaced {len(done)} older handoff(s), moved to handoffs/used")
+    others = [d for d in waiting(area) if d["id"] != hid]
+    stale = [d["id"] for d in others if time.time() - d.get("t", time.time()) >= 5 * 86400]
+    if stale:
+        retire(stale, f"auto retired, 5+ days old, when {hid} saved")
+        print(f"auto retired {len(stale)} stale handoff(s), undo with --restore {','.join(stale)}")
+    others = [d for d in others if d["id"] not in stale]
+    if others and not keep:
+        print(f"SAVED, and {area} still has {len(others)} other waiting handoff(s), shown below.")
+        print(f"Retire the ones the new card covers with --retire ID[,ID]. Leave other jobs alone.")
+        show(others)
     if notch_alive():
         name = area_names().get(area.lower()) or area.title()
         print(f"notch: saved to Handoffs, {name}, {title}")
