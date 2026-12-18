@@ -17,6 +17,8 @@ DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "notch"
 USAGE_EVERY = 180       # seconds between session % checks
 USAGE_MAX_WAIT = 1800   # longest wait after repeated errors
 STALE = 8 * 3600        # a terminal file untouched this long is left over, ignore it
+SWEEP_AGE = 7 * 86400   # terminal files a week old move to terminals/old (Dec 18)
+SWEEP_EVERY = 86400     # sweep at start, then once a day
 
 
 def epoch(v):
@@ -51,6 +53,28 @@ def read_usage(now, path=None):
     return s.get("pct"), reset, s.get("week")
 
 
+def sweep_old(now, folder=None, age=SWEEP_AGE):
+    """Move terminal files untouched for a week into terminals/old (Marcus Dec 18).
+    They were already hidden after 8 h, this stops them piling up. Moved, never
+    deleted. Returns how many moved."""
+    folder = folder or DIR / "terminals"
+    moved = 0
+    try:
+        files = list(folder.glob("*.json"))
+    except Exception:
+        return 0
+    for f in files:
+        try:
+            if now - f.stat().st_mtime < age:
+                continue
+            (folder / "old").mkdir(exist_ok=True)
+            os.replace(f, folder / "old" / f.name)
+            moved += 1
+        except Exception:
+            log.exception("sweep %s", f.name)
+    return moved
+
+
 class Claude(QObject):
     changed = Signal(list, object, object)   # terminals, session pct, {reset, week} (Dec 8)
     asks_changed = Signal(list)      # open permission asks from the hook
@@ -63,6 +87,7 @@ class Claude(QObject):
         self.last_asks = None
         self.alive_at = 0.0
         self.code_open, self.code_at = True, 0.0
+        self.swept_at = 0.0
         t = QTimer(self)
         t.timeout.connect(self.read)
         t.start(1000)
@@ -115,6 +140,11 @@ class Claude(QObject):
             except Exception:
                 log.exception("alive")
         self.read_asks(now)
+        if now - self.swept_at > SWEEP_EVERY:
+            self.swept_at = now
+            n = sweep_old(now)
+            if n:
+                log.info("swept %d week old terminal file(s) to terminals/old", n)
         if now - self.code_at > 5:
             self.code_at = now
             self.code_open = self.claude_running() or self.recent_hook(now)

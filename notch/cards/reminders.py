@@ -1,0 +1,238 @@
+"""Reminders card, due, tasks and coming lists. Split out of ui.py Dec 18, the window class inherits it."""
+import ctypes
+from ctypes import wintypes
+import json
+import logging
+import math
+import os
+import random
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QFileInfo, QMimeData, QPoint, QPointF, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import (QColor, QCursor, QDrag, QFont, QFontMetricsF, QLinearGradient,
+                           QBrush, QImage, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QTransform)
+from PySide6.QtWidgets import QApplication, QFileIconProvider, QWidget
+
+from .. import areas as area_cfg
+from .. import glass
+from .. import look
+from ..look import *  # noqa: F401,F403
+from .kit import wrapped_h
+
+log = logging.getLogger("notch")
+
+
+class RemCard:
+    def rem_w(self):
+        """Reminders card grows wider while a line is opened (Marcus Dec 8)."""
+        return REM_W_WIDE if self.rem_open else REM_W
+
+    # -- Reminders card (Dec 6). Today and past due, tasks due, next 7 days.
+    def rem_count(self):
+        return (self.state.d.reminders or {}).get("count", 0)
+
+    def rem_flash_on(self):
+        return self.rem_flash and time.monotonic() - self.rem_flash[1] < REM_FLASH
+
+    def rem_done(self, msg):
+        """Called by the app when a tick or snooze lands, "" when it failed."""
+        self.rem_flash = (msg, time.monotonic())
+        self.update()
+        QTimer.singleShot(int(REM_FLASH * 1000) + 50, self.update)
+
+    def rem_badge(self, p, r):
+        """Due count at the right end of the closed pill. Red when something is
+        past due, yellow when it is only today's."""
+        data = self.state.d.reminders or {}
+        n = data.get("count", 0)
+        late = bool(data.get("past")) or any(t["date"] < data.get("today_iso", "") for t in data.get("tasks", []))
+        s = str(n) if n < 100 else "99"
+        p.setFont(font(11, QFont.Bold))
+        bw = max(18, QFontMetricsF(p.font()).horizontalAdvance(s) + 10)
+        br = QRectF(r.right() - 9 - bw, r.center().y() - 9, bw, 18)
+        p.setPen(Qt.NoPen)
+        p.setBrush(RED if late else YELLOW)
+        p.drawRoundedRect(br, 9, 9)
+        p.setPen(PURE_W if late else PURE_K)
+        p.drawText(br, Qt.AlignCenter, s)
+
+    def rem_open_h(self, item):
+        """Height of an opened row, the whole line and its context wrapped, plus buttons."""
+        w = self.rem_w() - OPEN_PAD * 2 - 15
+        h = wrapped_h(font(12, QFont.Bold), w, item["what"], 5)   # 5 lines at most, buttons stay on the card
+        if item.get("ctx"):
+            h += 4 + wrapped_h(font(11), w, item["ctx"], 4)
+        return 8 + h + 10 + 26 + 8
+
+    def rem_layout(self):
+        """Height and rows. Rows are (kind, item or caption, y offset, height)."""
+        data = self.state.d.reminders or {}
+        due = (data.get("past") or []) + (data.get("today") or [])
+        tasks, coming = data.get("tasks") or [], data.get("coming") or []
+        lines = {i["line"] for i in due + tasks + coming}
+        if self.rem_open not in lines:
+            self.rem_open = None
+        opened = self.rem_open is not None
+
+        def build(caps):
+            rows, y = [], OPEN_PAD + 30
+            if not due and not tasks:
+                rows.append(("empty", "Nothing due today", y, 34))
+                y += 34
+            groups = [("", due, "due"), ("Tasks", tasks, "tasks"), ("Coming up", coming, "coming")]
+            for cap, its, k in groups:
+                if not its:
+                    continue
+                shown = its[:caps[k]]
+                if opened and self.rem_open not in {i["line"] for i in shown}:
+                    hit = [i for i in its if i["line"] == self.rem_open]
+                    shown = shown[:-1] + hit if hit else shown     # keep the opened one in view
+                if cap:
+                    y += 4
+                    rows.append(("cap", f"{cap}  {len(its)}" if len(its) > len(shown) else cap, y, REM_CAP))
+                    y += REM_CAP
+                for i in shown:
+                    h = self.rem_open_h(i) if i["line"] == self.rem_open else REM_ROW
+                    rows.append(("row", i, y, h))
+                    y += h
+                if not cap and len(its) > len(shown):
+                    rows.append(("more", f"{len(its) - len(shown)} more", y, 18))
+                    y += 18
+            return y + 6 + FOOT + 12, rows
+
+        # an opened row can make the card too tall for the window. Trim the other
+        # lists a row at a time, never the list holding the opened row (it used to
+        # drop Coming up whole, so an opened Coming up row vanished, Marcus Dec 6)
+        caps = dict(REM_MAX)
+        home = next((k for k, its in (("due", due), ("tasks", tasks), ("coming", coming))
+                     if any(i["line"] == self.rem_open for i in its)), None)
+        h, rows = build(caps)
+        for floor in (1, 0):
+            for k in ("coming", "tasks", "due"):
+                while h > WIN_H - 10 and k != home and caps[k] > floor:
+                    caps[k] -= 1
+                    h, rows = build(caps)
+        if h > WIN_H - 10 and home:          # still too tall, the opened row's own list shrinks too
+            caps[home] = 1
+            h, rows = build(caps)
+        return h, rows
+
+    def draw_rem(self, p, r):
+        """Reminders card. Click a row to open it (whole line, context, Done and
+        Tomorrow buttons), hover a closed row for quick done and tmrw (Marcus Dec 6)."""
+        from datetime import date
+        self.buttons, self.slider = {}, None
+        data = self.state.d.reminders or {}
+        x, y, W, P = r.x(), r.y(), r.width(), OPEN_PAD     # follows the card as it widens
+        m = QPointF(self.mapFromGlobal(QCursor.pos()))
+        p.setPen(WHITE)
+        p.setFont(font(14, QFont.Bold))
+        p.drawText(QRectF(x + P, y + P - 4, 140, 22), Qt.AlignVCenter, "Reminders")
+        if data.get("count"):
+            self.badge(p, x + W - P, y + P + 7, str(data["count"]))
+        today = data.get("today_iso") or date.today().isoformat()
+        self.rem_items = []
+        for kind, item, oy, rh in self.rem_layout()[1]:
+            ry = y + oy
+            if ry + 18 > r.bottom() - FOOT:          # still growing, skip rows not shown yet
+                break
+            if kind == "empty":
+                p.setPen(MUTED)
+                p.setFont(font(12))
+                p.drawText(QRectF(x + P, ry, W - P * 2, 28), Qt.AlignVCenter, item)
+                continue
+            if kind == "cap":
+                self.caption(p, QRectF(x + P, ry + 2, 160, 16), item)
+                continue
+            if kind == "more":
+                p.setPen(SECONDARY)
+                p.setFont(font(11))
+                p.drawText(QRectF(x + P + 15, ry, 160, 16), Qt.AlignVCenter, item)
+                continue
+            idx = len(self.rem_items)
+            self.rem_items.append(item)
+            is_open = item["line"] == self.rem_open
+            rect = QRectF(x + P - 6, ry, W - P * 2 + 12, rh)
+            hov = rect.contains(m)
+            late = item["date"] < today
+            upcoming = item["date"] > today
+            col = (RED if late else GREY if upcoming
+                   else QColor(AREA_COLOR.get(item.get("area"), "#FFD60A")) if item["kind"] == "task" else YELLOW)
+            d = date.fromisoformat(item["date"])
+            day = ("today" if item["date"] == today else f"{d:%a}" if upcoming else f"{d:%b} {d.day}")
+            if is_open:
+                p.setPen(Qt.NoPen)
+                p.setBrush(FILL)
+                p.drawRoundedRect(rect.adjusted(0, 1, 0, -1), 10, 10)
+                p.setBrush(col)
+                p.drawEllipse(QRectF(x + P + 2, ry + 8 + 5, 6, 6))
+                tw = W - P * 2 - 15
+                p.setFont(font(12, QFont.Bold))
+                p.setPen(WHITE)
+                th = wrapped_h(p.font(), tw, item["what"], 5)
+                self.wrapped(p, QRectF(x + P + 15, ry + 8, tw, th), item["what"])
+                cy = ry + 8 + th
+                if item.get("ctx"):
+                    p.setFont(font(11))
+                    p.setPen(SECONDARY)
+                    ch = wrapped_h(p.font(), tw, item["ctx"], 4)
+                    self.wrapped(p, QRectF(x + P + 15, cy + 4, tw, ch), item["ctx"])
+                    cy += 4 + ch
+                # buttons, Done and Tomorrow, plus the day at the right
+                by = cy + 10
+                # every row has Tomorrow, tasks too (Marcus Dec 6)
+                # Start opens a chat that does it, prompt copied too (Marcus Dec 8)
+                acts = [("Start", f"rstart:{idx}", WHITE), ("Done", f"rtick:{idx}", GREEN),
+                        ("Tomorrow", f"rsnooze:{idx}", BLUE)]
+                self.pill_buttons(p, x + P + 15, by, acts, m)
+                p.setFont(font(11))
+                p.setPen(RED if late else SECONDARY)
+                p.drawText(QRectF(x + W - P - 90, by, 90, 26), Qt.AlignVCenter | Qt.AlignRight, day)
+                self.buttons[f"ropen:{idx}"] = QRectF(rect.x(), rect.y(), rect.width(), by - rect.y() - 2)
+                continue
+            if hov:
+                p.setPen(Qt.NoPen)
+                p.setBrush(FILL)
+                p.drawRoundedRect(rect.adjusted(0, 1, 0, -1), 8, 8)
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            p.drawEllipse(QRectF(x + P + 2, ry + REM_ROW / 2 - 3, 6, 6))
+            p.setFont(font(11))
+            fm = QFontMetricsF(p.font())
+            if hov:                                   # quick actions, the row itself opens it
+                acts = [("tmrw", f"rsnooze:{idx}"), ("done", f"rtick:{idx}")]   # every row (Marcus Dec 6)
+                ax = x + W - P
+                for label, key in reversed(acts):
+                    aw = fm.horizontalAdvance(label)
+                    ar = QRectF(ax - aw - 4, ry, aw + 8, REM_ROW)
+                    self.buttons[key] = ar
+                    on = ar.contains(m)
+                    p.setPen(GREEN if on and label == "done" else BLUE if on else MUTED)
+                    p.drawText(QRectF(ax - aw, ry, aw + 2, REM_ROW), Qt.AlignVCenter, label)
+                    ax -= aw + 12
+                right = x + W - P - ax + 4
+            else:
+                lw = fm.horizontalAdvance(day)
+                p.setPen(RED if late else SECONDARY)
+                p.drawText(QRectF(x + W - P - lw, ry, lw + 2, REM_ROW), Qt.AlignVCenter, day)
+                right = lw + 8
+            self.buttons[f"ropen:{idx}"] = rect          # after the actions, so they win the click
+            p.setFont(font(12))
+            p.setPen(WHITE if hov else (SECONDARY if item.get("done") else MUTED))
+            self.text(p, QRectF(x + P + 15, ry, W - P * 2 - 15 - right, REM_ROW), item["what"])
+    # ---- clicks, see CLICKS in ui.py ------------------------------------
+    def click_rem(self, kind, i):
+        if i < len(self.rem_items):
+            self.rem.emit(kind, self.rem_items[i])
+
+    def click_ropen(self, i):
+        if i < len(self.rem_items):
+            line = self.rem_items[i]["line"]
+            self.rem_open = None if self.rem_open == line else line
+            self.relayout()
+
+    def click_rundo(self):
+        self.rem.emit("undo", {})
+        self.rem_flash = None
+        self.update()
