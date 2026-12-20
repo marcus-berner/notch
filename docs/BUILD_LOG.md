@@ -8,11 +8,20 @@ Since Dec 6, `run.pyw` is a watcher that runs the notch as `run.pyw --child` and
 Right click the small black pill icon in the tray for Screen, Preview states, Start with Windows and Quit.
 
 ## Files
-- `notch/ui.py` the window, shapes, animations and drawing
+- `notch/ui.py` the window, clicks, animation and the CLICKS table (button name to what it does). Split Dec 18, was 4,000 lines
+- `notch/look.py` colours, sizes, fonts and drawing helpers every card shares
+- `notch/cards/` one file per card (hand, reminders, later, claude, song, talk, today, shelf, settings, capture, inbox, week, frost, party). Each is a mixin the window inherits, with its own `click_` handlers
+- `notch/cards/kit.py` shared round buttons, text links and wrapped text
 - `notch/state.py` the data the notch shows, every source writes here
 - `notch/app.py` start up, tray menu, screen pick, start with Windows
 - `config.json` saved settings (which screen)
 - `notch.log` errors and button clicks
+
+## Code history and the public copy (Dec 18)
+- This folder has its own private git, never pushed. Undo is `git log` then `git checkout <id> -- <file>`, so `backups/` retired (moved to Projects/notch-archive). Commit after each change.
+- Public copy, `python build_public.py notch` in Projects/portfolio copies, scans, runs the tests, keeps the public repo's history. Then commit with the no-reply email and push from portfolio/public/notch.
+- Terminal files untouched for 7 days move to `%LOCALAPPDATA%/notch/terminals/old`, at start and once a day (sweep_old in claude.py).
+- Known flaky test, test_reminders.py test_actions_on_copies fails about 1 run in 20, older than the Dec 18 cleanup.
 
 ## Build steps
 1. Notch shell with sample data. Done Dec 4.

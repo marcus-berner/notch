@@ -190,7 +190,16 @@ def swap_line(path: Path, old: str, new: str) -> None:
     lines[i] = new
     tmp = path.with_suffix(path.suffix + ".notch-tmp")
     tmp.write_bytes(nl.join(lines).encode("utf-8"))
-    os.replace(tmp, path)
+    # Windows refuses to replace a file another thread has open (the background
+    # refresh reads these files), so retry briefly instead of failing the action.
+    for attempt in range(20):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 19:
+                raise
+            time.sleep(0.05)
 
 
 def ticked(line: str) -> str:
