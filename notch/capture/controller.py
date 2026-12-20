@@ -86,6 +86,8 @@ class Capture:
 
     # ---------- Send later (Dec 6, design B) ----------
     def is_later(self) -> bool:
+        if not self.later_cb:              # Send later is off since Dec 20 (Marcus)
+            return False
         t = self.text.lstrip().lower()
         return t == "later" or t.startswith("later ")
 

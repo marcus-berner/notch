@@ -134,7 +134,7 @@ PILL ={"rest": (150, 36, 18), "open": (OPEN_W, OPEN_H_SONG, OPEN_PAD + ART_R),
         "today": (OPEN_W, 0, OPEN_PAD + ART_R), "week": (OPEN_W, 0, OPEN_PAD + ART_R),
         "rem": (320, 0, OPEN_PAD + ART_R), "later": (320, 0, OPEN_PAD + ART_R), "set": (300, 0, OPEN_PAD + ART_R),
         "shelf": (300, 0, OPEN_PAD + ART_R), "toast": (150, 36, 18)}
-FACES = ("song", "hand", "rem", "later", "today", "week", "shelf")   # pages of the card, swipe or dots (rem Dec 6, shelf Dec 8)
+FACES = ("song", "hand", "rem", "today", "week", "shelf")   # pages of the card, swipe or dots (rem Dec 6, shelf Dec 8, Later removed Dec 20 by Marcus)
 CARDS = ("open", "hand", "rem", "later", "today", "week", "shelf", "set")
 CLOSED = ("rest", "cover", "talk", "capdone", "dots", "alert", "mail", "toast")   # small pill shapes   # pill modes that are an open card
 TALK_W, TALK_H = 440, 66                 # dictation bar, two lines (was 380 by 44, Marcus Dec 10)

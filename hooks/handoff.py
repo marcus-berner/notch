@@ -33,6 +33,11 @@ ROOT = Path(__file__).resolve().parent.parent
 STICKY = r"shell:AppsFolder\Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe!App"
 
 
+PROMPT_ASSIST = ("Prompt assist, on. Use the best prompting help me help you techniques to steer Marcus "
+                 "to the answers Claude needs. Fill gaps from his files first, state what you assume in one line, "
+                 "ask pre filled questions, end with Assumed. Rule in marcus-system/rules/asking.md Prompt gate.")
+
+
 def area_names():
     """{key: name} for your areas from capture_config.json (Dec 8), {} when there is none."""
     p = os.environ.get("NOTCH_CAPTURE_CONFIG") or ROOT / "capture_config.json"
@@ -184,6 +189,10 @@ def main():
     text = sys.stdin.read()
     if not text.strip():
         raise SystemExit("no blurb text on stdin")
+    # Dec 20 prompt assist, every card ends with the same standing line so the
+    # new chat meets Marcus in the middle. Nothing for him to fill in.
+    if PROMPT_ASSIST not in text:
+        text = text.rstrip() + "\n\n" + PROMPT_ASSIST + "\n"
     # Dec 14 stack review, never refuse (12 refusals in 100 chats). Save first,
     # auto retire 5+ day old blurbs in this area, then list fresh ones to fold.
     hid, full = save(area, title, text)

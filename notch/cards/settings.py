@@ -262,7 +262,7 @@ class SetCard:
             p.setFont(font(12, QFont.Bold))
             p.drawText(ar, Qt.AlignVCenter, "+  Add countdown")
         elif page == "cards":
-            names = {"hand": "Handoffs", "rem": "Reminders", "later": "Later", "today": "Today", "week": "Week",
+            names = {"hand": "Handoffs", "rem": "Tasks", "later": "Later", "today": "Today", "week": "Week",
                      "shelf": "Shelf"}
             on = self.faces()
             for i, f in enumerate(FACES[1:]):

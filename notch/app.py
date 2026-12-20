@@ -210,7 +210,8 @@ class App:
         self.later.finished.connect(self.on_later_done)
         self.mail.later_reply.connect(self.later.reply)
         self.win.later.connect(self.on_later)
-        self.cap.later_cb = self.on_later_add
+        # Later card and the "later" line removed Dec 20 (Marcus), later_cb left unset so
+        # Alt+Space never schedules. The engine stays for old jobs and replies.
         self.cap.chats_fn = lambda: [(t.id, t.area, t.status) for t in self.state.d.terminals]
         self.cap_hk = Hotkey(self.cap.cfg.get("hotkey", "alt+space"))
         self.cap_hk.pressed.connect(lambda: self.keys.toggle(self.win.pos()))
@@ -737,9 +738,9 @@ class App:
                 cfg["hide_after"] = next((s for s in steps if s > cur), steps[0])
                 cfg["auto_hide"] = True
             elif kind == "face":
-                faces = cfg.get("faces") or ["hand", "rem", "later", "today", "week", "shelf"]
+                faces = cfg.get("faces") or ["hand", "rem", "today", "week", "shelf"]
                 faces = [f for f in faces if f != val] if val in faces else faces + [val]
-                cfg["faces"] = [f for f in ("hand", "rem", "later", "today", "week", "shelf") if f in faces]
+                cfg["faces"] = [f for f in ("hand", "rem", "today", "week", "shelf") if f in faces]
             elif kind == "cdrm":
                 cds = self.win.set_countdowns()
                 i = int(val)
