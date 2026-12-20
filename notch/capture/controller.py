@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import threading
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -25,6 +26,8 @@ KIND = {                      # label, colour (Apple system colours the notch al
     "reminder": ("Reminder", "#FF9F0A"),
     "log":      ("Log", "#30D158"),
     "idea":     ("Idea", "#BF5AF2"),
+    "now":      ("Short term", "#FFD60A"),
+    "free":     ("When free", "#64D2FF"),
     "search":   ("Search", "#8E8E93"),
 }
 
@@ -57,6 +60,7 @@ class Capture:
         self.later_cb = None      # app.py, schedules a Send later job (Dec 6)
         self.chats_fn = lambda: []    # app.py, open terminals as (session id, title, status)
         self.editing = None       # Send later job id being edited
+        self.sorted_cb = None     # app.py, told "Short term, ..." once a dump line is filed (Dec 20)
         self.reset()
 
     # ---------- state ----------
@@ -203,7 +207,7 @@ class Capture:
         label, col = KIND[p.kind]
         if p.kind == "search":
             return [Chip(label, col, True)] if self.text.strip() else []
-        out = [Chip(label, col, True)]
+        out = [Chip(label + ("?" if p.dump else ""), col, True)]
         if p.kind != "idea":
             area = p.area or self.cfg.get("default_area")
             out.append(Chip(area + ("" if p.area_from == "typed" else "?"), "#D1D1D6"))
@@ -244,11 +248,13 @@ class Capture:
         if self.text.strip().lower() in ("inbox", "mail", "email"):
             return "Enter opens your Gmail inbox, one email at a time"
         if not self.text.strip():
-            return "task · remind · log · idea, or type to search"
+            return "Dump anything, Haiku sorts it"
         if self.dupe:
             return "Already in Tasks. Enter opens it, Shift+Enter adds anyway"
         if self.plan.kind == "search":
             return "Enter opens it in VS Code" if self.hits else "No matches yet"
+        if self.plan.dump:
+            return "Enter files it, Haiku picks the list"
         return "Enter files it · Tab changes the area"
 
     def rows(self) -> list[Match]:
@@ -447,6 +453,11 @@ class Capture:
         if self.dupe and not force:
             self.open_row(0)
             return "close"
+        if self.plan.dump:                 # Haiku sorts it off the UI thread (Dec 20)
+            threading.Thread(target=self.sort_and_file, args=(self.text, self.area_override),
+                             daemon=True).start()
+            self.flash = "Got it, sorting"
+            return "flash"
         res = self.brain.file(self.plan, date.today())
         self.log(f"capture {'filed' if res.ok else 'failed'} {self.plan.kind}: {res.line or res.message}")
         if not res.ok:
@@ -455,6 +466,28 @@ class Capture:
         self.flash = res.message
         self.last = (res.path, res.line)
         return "flash"
+
+    def sort_and_file(self, raw: str, area=None, today=None, ask=None):
+        """Sort a dump line (Haiku, rules as the fallback) and file it. Runs on a thread."""
+        from . import sort
+        today = today or date.today()
+        try:
+            plan = sort.sort(raw, self.brain.areas, today, **({"ask": ask} if ask else {}))
+        except Exception as e:
+            self.log(f"capture sort failed, using rules: {e}")
+            plan = sort.rules(raw, self.brain.areas, today)
+        if area:                            # Tab picked an area, that wins
+            plan.area, plan.area_from = area, "typed"
+        res = self.brain.file(plan, today)
+        self.log(f"capture sorted by {plan.sorted_by} as {plan.kind}: {res.line or res.message}")
+        if res.ok:
+            self.last = (res.path, res.line)
+        if self.sorted_cb:
+            try:
+                self.sorted_cb(res.message if res.ok else "Could not file it, see the notch log")
+            except Exception:
+                pass
+        return res
 
     @staticmethod
     def remove_line(path, line) -> bool:

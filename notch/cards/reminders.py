@@ -68,6 +68,9 @@ class RemCard:
     def rem_layout(self):
         """Height and rows. Rows are (kind, item or caption, y offset, height)."""
         data = self.state.d.reminders or {}
+        tab = self.rem_tab_now()
+        if tab != "rem":                       # Short term and When free, one list each (Dec 20)
+            return self.rem_list_layout(data.get(tab) or [], tab)
         due = (data.get("past") or []) + (data.get("today") or [])
         tasks, coming = data.get("tasks") or [], data.get("coming") or []
         lines = {i["line"] for i in due + tasks + coming}
@@ -118,6 +121,76 @@ class RemCard:
             h, rows = build(caps)
         return h, rows
 
+    # -- tabs, Short term, Reminders, When free (Marcus Dec 20) -------------
+    REM_TABS = (("now", "Short term"), ("rem", "Reminders"), ("free", "When free"))
+
+    def rem_tab_now(self):
+        return getattr(self, "rem_tab", "now")
+
+    def rem_list_layout(self, items, tab):
+        """Rows for the Short term or When free tab."""
+        if self.rem_open not in {i["line"] for i in items}:
+            self.rem_open = None
+        cap = REM_MAX.get(tab, 10)
+        rows, y = [], OPEN_PAD + 30
+        if not items:
+            msg = "Nothing short term, Alt+Space to add" if tab == "now" else "Nothing parked for a free hour"
+            rows.append(("empty", msg, y, 34))
+            y += 34
+        shown = items[:cap]
+        if self.rem_open and self.rem_open not in {i["line"] for i in shown}:
+            shown = shown[:-1] + [i for i in items if i["line"] == self.rem_open]
+        while True:
+            rr, yy = list(rows), y
+            for i in shown:
+                h = self.rem_open_h(i) if i["line"] == self.rem_open else REM_ROW
+                rr.append(("row", i, yy, h))
+                yy += h
+            if len(items) > len(shown):
+                rr.append(("more", f"{len(items) - len(shown)} more", yy, 18))
+                yy += 18
+            h = yy + 6 + FOOT + 12
+            if h <= WIN_H - 10 or len(shown) <= 1:
+                return h, rr
+            drop = next((k for k in range(len(shown) - 1, -1, -1) if shown[k]["line"] != self.rem_open), None)
+            if drop is None:
+                return h, rr
+            shown = shown[:drop] + shown[drop + 1:]
+
+    def rem_mark(self, item, today):
+        """Dot colour, right side label, and whether it reads late, per kind."""
+        from datetime import date
+        area_col = QColor(AREA_COLOR.get(item.get("area"), "#FFD60A"))
+        if item["kind"] == "now":
+            return area_col, item.get("since", ""), bool(item.get("since"))
+        if item["kind"] == "free":
+            return area_col, area_cfg.default_name(item["area"]) if item.get("area") else "", False
+        late, upcoming = item["date"] < today, item["date"] > today
+        col = RED if late else GREY if upcoming else area_col if item["kind"] == "task" else YELLOW
+        d = date.fromisoformat(item["date"])
+        day = "today" if item["date"] == today else f"{d:%a}" if upcoming else f"{d:%b} {d.day}"
+        return col, day, late
+
+    def rem_tabs(self, p, x, y, W, P, m):
+        """Segment row in the card head. The count shows after Short term and Reminders."""
+        data = self.state.d.reminders or {}
+        counts = {"now": len(data.get("now") or []), "rem": data.get("count", 0), "free": 0}
+        tx = x + P
+        for key, label in self.REM_TABS:
+            on = key == self.rem_tab_now()
+            p.setFont(font(13 if on else 12, QFont.Bold if on else QFont.Normal))
+            text = label + (f"  {counts[key]}" if counts[key] else "")
+            tw = QFontMetricsF(p.font()).horizontalAdvance(text)
+            rect = QRectF(tx - 6, y + P - 6, tw + 12, 26)
+            if on:
+                p.setPen(Qt.NoPen)
+                p.setBrush(FILL)
+                p.drawRoundedRect(rect, 9, 9)
+            p.setPen(WHITE if on or rect.contains(m) else SECONDARY)
+            p.drawText(QRectF(tx, y + P - 4, tw + 2, 22), Qt.AlignVCenter, text)
+            self.buttons[f"rtab:{key}"] = rect
+            tx += tw + 18
+
     def draw_rem(self, p, r):
         """Reminders card. Click a row to open it (whole line, context, Done and
         Tomorrow buttons), hover a closed row for quick done and tmrw (Marcus Dec 6)."""
@@ -126,11 +199,7 @@ class RemCard:
         data = self.state.d.reminders or {}
         x, y, W, P = r.x(), r.y(), r.width(), OPEN_PAD     # follows the card as it widens
         m = QPointF(self.mapFromGlobal(QCursor.pos()))
-        p.setPen(WHITE)
-        p.setFont(font(14, QFont.Bold))
-        p.drawText(QRectF(x + P, y + P - 4, 140, 22), Qt.AlignVCenter, "Reminders")
-        if data.get("count"):
-            self.badge(p, x + W - P, y + P + 7, str(data["count"]))
+        self.rem_tabs(p, x, y, W, P, m)
         today = data.get("today_iso") or date.today().isoformat()
         self.rem_items = []
         for kind, item, oy, rh in self.rem_layout()[1]:
@@ -155,12 +224,8 @@ class RemCard:
             is_open = item["line"] == self.rem_open
             rect = QRectF(x + P - 6, ry, W - P * 2 + 12, rh)
             hov = rect.contains(m)
-            late = item["date"] < today
-            upcoming = item["date"] > today
-            col = (RED if late else GREY if upcoming
-                   else QColor(AREA_COLOR.get(item.get("area"), "#FFD60A")) if item["kind"] == "task" else YELLOW)
-            d = date.fromisoformat(item["date"])
-            day = ("today" if item["date"] == today else f"{d:%a}" if upcoming else f"{d:%b} {d.day}")
+            col, day, late = self.rem_mark(item, today)
+            listy = item["kind"] in ("now", "free")      # Short term and When free rows
             if is_open:
                 p.setPen(Qt.NoPen)
                 p.setBrush(FILL)
@@ -185,6 +250,8 @@ class RemCard:
                 # Start opens a chat that does it, prompt copied too (Marcus Dec 8)
                 acts = [("Start", f"rstart:{idx}", WHITE), ("Done", f"rtick:{idx}", GREEN),
                         ("Tomorrow", f"rsnooze:{idx}", BLUE)]
+                if listy:                       # they roll over on their own, no Tomorrow
+                    acts = acts[:2]
                 self.pill_buttons(p, x + P + 15, by, acts, m)
                 p.setFont(font(11))
                 p.setPen(RED if late else SECONDARY)
@@ -202,6 +269,8 @@ class RemCard:
             fm = QFontMetricsF(p.font())
             if hov:                                   # quick actions, the row itself opens it
                 acts = [("tmrw", f"rsnooze:{idx}"), ("done", f"rtick:{idx}")]   # every row (Marcus Dec 6)
+                if listy:
+                    acts = acts[1:]
                 ax = x + W - P
                 for label, key in reversed(acts):
                     aw = fm.horizontalAdvance(label)
@@ -231,6 +300,10 @@ class RemCard:
             line = self.rem_items[i]["line"]
             self.rem_open = None if self.rem_open == line else line
             self.relayout()
+
+    def click_rtab(self, key):
+        self.rem_tab, self.rem_open = key, None
+        self.relayout()
 
     def click_rundo(self):
         self.rem.emit("undo", {})

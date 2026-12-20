@@ -31,6 +31,7 @@ def win():
     st = NotchState()
     st.update(reminders=collect(REM, TASKS, TODAY))
     w = NotchWindow(st)
+    w.rem_tab = "rem"          # the card opens on Short term since Dec 20
     yield w
     w.deleteLater()
     app.processEvents()

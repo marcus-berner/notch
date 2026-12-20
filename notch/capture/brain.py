@@ -42,6 +42,8 @@ class Brain:
         f = cfg["files"]
         self.tasks = self.root / f["tasks"]
         self.reminders = self.root / f["reminders"]
+        self.short_term = self.root / f.get("short_term", "Short term.md")    # Dec 20
+        self.when_free = self.root / f.get("when_free", "When free.md")
         self.daily_dir = self.root / f["daily_dir"]
         self.areas = cfg["areas"]
         self.names = {a.key: a.name for a in area_cfg.from_config(cfg)}   # log labels (Dec 8)
@@ -73,6 +75,10 @@ class Brain:
             what = plan.text + (f" at {plan.time}" if plan.time else "")
             return (f"- [ ] {plan.due.isoformat()} | {what} | {area}, added from the launcher {fmt_short(today)}",
                     self.reminders.name)
+        if plan.kind == "now":
+            return f"- [ ] {today.isoformat()} | {plan.text} | {area}", "Short term"
+        if plan.kind == "free":
+            return f"- [ ] {plan.text} ({area}, {self.source} {fmt_short(today)})", "When free"
         if plan.kind == "log":
             label = self.names.get(area) or area_cfg.default_name(area)
             return f"- {label}, {plan.text}{self.cfg.get('log_suffix', '')}", "Today's note, Log"
@@ -96,6 +102,12 @@ class Brain:
                 n = append_line(self.reminders, line)
                 return Result(True, f"Reminder set, {fmt_day(plan.due)}" + (f" {plan.time}" if plan.time else ""),
                               self.reminders, n, line)
+            if plan.kind == "now":
+                n = append_line(self.short_term, line)
+                return Result(True, "Short term, " + plan.text[:40], self.short_term, n, line)
+            if plan.kind == "free":
+                n = append_line(self.when_free, line)
+                return Result(True, "When free, " + plan.text[:40], self.when_free, n, line)
             if plan.kind in ("log", "idea"):
                 note = self.daily_note(today)
                 section = "## Log" if plan.kind == "log" else "## Thoughts"

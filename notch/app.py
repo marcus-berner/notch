@@ -191,6 +191,8 @@ class App:
         # Brain capture card, Alt+Space anywhere (Marcus Dec 5)
         self.cap = Capture(log=log.info)
         self.win.cap = self.cap
+        # a dump line sorted on a thread, the signal hops to the UI thread (Dec 20)
+        self.cap.sorted_cb = lambda msg: (self.rems.done.emit(msg), self.rems.refresh())
         self.inbox = Inbox()                   # Inbox swipe, type inbox in the card (Dec 5)
         self.keys = KeyCatcher(self.cap, self.inbox)
         self.keys.changed.connect(self.win.relayout)

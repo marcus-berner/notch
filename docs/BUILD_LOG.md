@@ -167,3 +167,20 @@ Design B (Marcus picked it, page https://claude.ai/artifact/8C7wUwmxvrgBvLkQatZk
 ## Added Dec 8, usage line and editing on the Alt+Space line
 - The Claude Code card (the terminal list) shows a line under its title. Session % (same colours as the pill), when the session resets, and the week % on the right. All three come from the same /usage call the pill already used (or the statusLine `rate_limits`), saved in `session.json` as `pct`, `reset` and `week`. `read_usage` in claude.py drops a reset time that has passed. Tests in `tests/test_usage_line.py`.
 - The Alt+Space line edits like a text box. Click puts the caret, drag or Shift with the arrows selects, double click selects a word, Ctrl+A selects all, Ctrl+C and Ctrl+X copy and cut, Ctrl with the arrows jumps a word, Ctrl+Delete deletes the next word, typing replaces the selection. On a `later` line plain Left and Right still pick the time tiles. Code in `capture/controller.py` (anchor, place, select_word), `capture/keys.py` and `draw_cap_text` in ui.py. Tests in `tests/test_capture_select.py`.
+
+## Added Dec 20, Alt+Space is a dump, Short term and When free tabs
+- Alt+Space no longer searches. Type anything with no kind word and press Enter. The card says "Got it, sorting", and Claude Haiku (`claude.exe -p --model claude-haiku-5-5` on his own plan, about 2 s, off the UI thread) sorts the line into one of these:
+  - Short term (`01 Brain/Short term.md`, "- [ ] date added | what | area")
+  - Tasks (under its area in Tasks.md)
+  - Reminders (dated)
+  - When free (`01 Brain/When free.md`)
+  - Idea or Log (today's note)
+- The Reminders card foot then says where it went. Word rules in `capture/sort.py` give the live guess while typing (the chip shows "Short term?"), and they file the line if Haiku is slow, off (`NOTCH_SORTER=off`) or answers badly.
+- Your own area words in capture_config.json beat Haiku's area. Haiku picks the area only when no word matches. Tab still sets the area by hand.
+- Kind words still work, and there are two new ones. `now` goes to Short term, and `free` or `bored` go to When free. `undo`, `later`, `inbox`, `city`, `countdown` and `word` are unchanged.
+- The Reminders card has three tabs, Short term, Reminders and When free. It opens on Short term.
+  - Short term lines you don't tick roll over, shown "from yesterday" or "from Dec 18" in red, oldest on top. The morning recap lists them under "From yesterday".
+  - When free stays out of the recap.
+  - Rows in both new tabs have Start and Done but no Tomorrow, since they roll over on their own.
+- The pill badge count is unchanged (Reminders only).
+- Code is in `capture/sort.py`, `capture/brain.py` (render and file for now and free), `reminders.py` (parse_short, parse_free) and `cards/reminders.py` (rem_tabs, rem_list_layout, rem_mark, click_rtab, click table row `rtab:`). Tests are in `tests/test_dump_sort.py`.

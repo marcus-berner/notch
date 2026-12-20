@@ -4,6 +4,10 @@ the next 7 days, read from the Brain every 2 minutes.
 Sources (Marcus folder, 01 Brain)
   Reminders.md   "- [ ] YYYY-MM-DD | what | context"
   Tasks.md       "- [ ] what (area, due Sun Dec 6, ...)"
+  Short term.md  "- [ ] YYYY-MM-DD added | what | area"   (Dec 20, the Short term tab)
+  When free.md   "- [ ] what (area, source)"             (Dec 20, the When free tab)
+
+Short term lines not ticked roll over, shown "from yesterday" (or "from Dec 18").
 
 The 8:01 am recap ticks each reminder after it emails it, so reminders dated
 today show even when ticked (Marcus picked this Dec 6). Ticking one of those
@@ -32,6 +36,8 @@ log = logging.getLogger("notch")
 BRAIN = area_cfg.notes_dir() or Path(os.environ.get("BRAIN_DIR", Path.home() / "Brain"))   # brain_dir in capture_config.json (Dec 8)
 REMINDERS = BRAIN / area_cfg.notes_file("reminders", "Reminders.md")
 TASKS = BRAIN / area_cfg.notes_file("tasks", "Tasks.md")
+SHORT = BRAIN / area_cfg.notes_file("short_term", "Short term.md")
+FREE = BRAIN / area_cfg.notes_file("when_free", "When free.md")
 HIDDEN = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "notch" / "reminders_hidden.json"
 EVERY = 120          # seconds between reads
 AHEAD = 7            # days in Coming up
@@ -123,9 +129,53 @@ def parse_tasks(text: str, today: date) -> list[dict]:
     return items
 
 
-def collect(rem_text: str, task_text: str, today: date, hidden: set[str] = frozenset()) -> dict:
+def since(d: date, today: date) -> str:
+    """Roll over tag for a Short term line, "" when added today."""
+    if d >= today:
+        return ""
+    return "from yesterday" if d == today - timedelta(days=1) else f"from {d:%b} {d.day}"
+
+
+def parse_short(text: str, today: date) -> list[dict]:
+    """Open Short term lines, oldest first, so roll overs sit on top."""
+    items = []
+    for line in text.splitlines():
+        m = REM_RE.match(line)
+        if not m or m.group(1) != " ":
+            continue
+        try:
+            d = date.fromisoformat(m.group(2))
+        except ValueError:
+            continue
+        parts = line.split("|", 2)
+        area = parts[2].strip().lower() if len(parts) > 2 else ""
+        what = m.group(3).strip()
+        if what:
+            items.append({"kind": "now", "line": line, "date": d.isoformat(), "what": what, "area": area,
+                          "ctx": "", "since": since(d, today), "done": False, "file": "now"})
+    items.sort(key=lambda i: i["date"])
+    return items
+
+
+def parse_free(text: str) -> list[dict]:
+    items = []
+    for line in text.splitlines():
+        m = TASK_RE.match(line)
+        if not m:
+            continue
+        what, group = tail_group(m.group(1))
+        area = group.split(",")[0].strip().lower() if group else ""
+        items.append({"kind": "free", "line": line, "date": "", "what": what, "area": area,
+                      "ctx": group, "done": False, "file": "free"})
+    return items
+
+
+def collect(rem_text: str, task_text: str, today: date, hidden: set[str] = frozenset(),
+            short_text: str = "", free_text: str = "") -> dict:
     r = parse_reminders(rem_text, today, hidden)
     r["tasks"] = parse_tasks(task_text, today)
+    r["now"] = parse_short(short_text, today)
+    r["free"] = parse_free(free_text)
     # badge, everything due today or past due that is not done yet
     r["count"] = (sum(1 for i in r["today"] if not i["done"]) + len(r["past"]) + len(r["tasks"]))
     r["today_iso"] = today.isoformat()
@@ -147,7 +197,7 @@ def item_area(item: dict, cfg: dict) -> str:
 def starter_prompt(item: dict, area: str) -> str:
     """A prompt a fresh chat can act on. The reminder stays in the notch until
     he ticks it, or shows the chat proof and the chat closes it."""
-    src = REMINDERS.name if item.get("file") == "reminders" else TASKS.name
+    src = {"reminders": REMINDERS.name, "now": SHORT.name, "free": FREE.name}.get(item.get("file"), TASKS.name)
     head = (f"{area.upper() if len(area) <= 3 else area.title()} area. Load it like /start {area}, "
             f"skip the brief and go straight to this.") if area else "No area matched, pick the right one from the Brain."
     lines = [
@@ -228,9 +278,10 @@ class Reminders(QObject):
     changed = Signal(dict)
     done = Signal(str)          # short message for the card foot, "" on failure
 
-    def __init__(self, reminders: Path = REMINDERS, tasks: Path = TASKS, hidden: Path = HIDDEN):
+    def __init__(self, reminders: Path = REMINDERS, tasks: Path = TASKS, hidden: Path = HIDDEN,
+                 short: Path = SHORT, free: Path = FREE):
         super().__init__()
-        self.paths = {"reminders": reminders, "tasks": tasks}
+        self.paths = {"reminders": reminders, "tasks": tasks, "now": short, "free": free}
         self.hidden_path = hidden
         self.lock = threading.Lock()
         self.last = None          # (what, file, old line, new line or None for a hide)
@@ -256,7 +307,8 @@ class Reminders(QObject):
                 return ""
         today = date.today()
         hidden = {k for k, v in self._hidden().items() if v == today.isoformat()}
-        return collect(get(self.paths["reminders"]), get(self.paths["tasks"]), today, hidden)
+        return collect(get(self.paths["reminders"]), get(self.paths["tasks"]), today, hidden,
+                       get(self.paths["now"]), get(self.paths["free"]))
 
     def refresh(self):
         threading.Thread(target=lambda: self.changed.emit(self.read()), daemon=True).start()
@@ -292,7 +344,7 @@ class Reminders(QObject):
                     msg = "Done, " + item["what"]
                 elif what == "snooze":          # every row has Tomorrow (Marcus Dec 6)
                     f = item["file"]
-                    new = (snoozed if f == "reminders" else snoozed_task)(item["line"], date.today())
+                    new = (snoozed if f in ("reminders", "now") else snoozed_task)(item["line"], date.today())
                     if new == item["line"]:              # already set for tomorrow, nothing to write
                         self.done.emit("Already tomorrow, " + item["what"])
                         return

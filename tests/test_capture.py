@@ -41,7 +41,10 @@ def test_kinds():
     assert p("r call mom").kind == "reminder"
     assert p("log sent it").kind == "log"
     assert p("idea a thing").kind == "idea"
-    assert p("where is the deck").kind == "search"
+    assert p("where is the deck").kind == "now"          # no kind word is a dump now (Dec 20)
+    assert p("where is the deck").dump
+    assert p("now call mom").kind == "now" and not p("now call mom").dump
+    assert p("free learn rust").kind == "free"
 
 
 def test_weekday_never_today():

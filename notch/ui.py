@@ -108,6 +108,7 @@ class NotchWindow(Kit, HandCard, RemCard, LaterCard, ClaudeCard, SongCard, TalkC
         self.rem_items = []                # rows on the Reminders card, by index
         self.rem_flash = None              # (message, time) after a tick or snooze
         self.rem_open = None               # the reminder line opened by a click
+        self.rem_tab = "now"               # Short term, Reminders or When free tab (Dec 20)
         self.light = False                 # light mode on, set by app.py from settings (Dec 6)
         self.pill_black = True             # small pill stays black in light mode
         self.glass = False                 # frosted glass look, set by app.py (Dec 8)
@@ -825,6 +826,7 @@ CLICKS = {
     "rstart:": lambda w, a: w.click_rem("start", int(a)),
     "ropen:": lambda w, a: w.click_ropen(int(a)),
     "rundo": lambda w, a: w.click_rundo(),
+    "rtab:": lambda w, a: w.click_rtab(a),
     # Shelf (cards/shelf.py)
     "shelfx:": lambda w, a: w.click_shelfx(int(a)),
     # Later card (Dec 6)

@@ -6,7 +6,8 @@ Pure functions, no files touched, so it is easy to test.
     remind call Sam fri 10am        -> reminder, club, Fri 10 am
     log sent the sponsor memo        -> log line in today's note
     idea a fixed address for the TV  -> "Maybe, ..." in today's note
-    anything else                    -> search
+    anything else                    -> a dump, sorted by capture/sort.py (Marcus Dec 20,
+                                        search dropped, Alt+Space is a pure dump)
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ KINDS = {
     "remind": "reminder", "r": "reminder", "reminder": "reminder",
     "log": "log", "l": "log",
     "idea": "idea", "i": "idea", "maybe": "idea",
+    "now": "now", "free": "free", "bored": "free",
 }
 
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
@@ -36,7 +38,7 @@ MONTH_ALIASES = {"sept": 9, "january": 1, "february": 2, "march": 3, "april": 4,
 
 @dataclass
 class Plan:
-    kind: str                     # task, reminder, log, idea, search
+    kind: str                     # task, reminder, log, idea, now, free, search (empty line only)
     text: str                     # the words left after dates and area are pulled out
     area: str | None = None
     area_from: str = "none"       # typed, guessed or none
@@ -44,6 +46,8 @@ class Plan:
     time: str | None = None       # "10 am", "3:30 pm"
     raw: str = ""
     notes: list[str] = field(default_factory=list)
+    dump: bool = False            # no kind word typed, the sorter picks the kind (Dec 20)
+    sorted_by: str = ""           # rules or haiku
 
 
 def fmt_day(d: date) -> str:
@@ -197,7 +201,8 @@ def parse(line: str, areas: dict, today: date | None = None) -> Plan:
     first, _, rest = raw.partition(" ")
     kind = KINDS.get(first.lower())
     if not kind:
-        return Plan("search", raw, raw=raw)
+        from .sort import rules
+        return rules(raw, areas, today)
     plan = Plan(kind, rest, raw=raw)
     if kind in ("task", "reminder"):
         plan.time, rest = pull_time(rest)
