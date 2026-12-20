@@ -31,7 +31,6 @@ def win():
     st = NotchState()
     st.update(reminders=collect(REM, TASKS, TODAY))
     w = NotchWindow(st)
-    w.rem_tab = "rem"          # the card opens on Short term since Dec 20
     yield w
     w.deleteLater()
     app.processEvents()
@@ -50,4 +49,4 @@ def test_every_opened_row_stays_and_fits(win):
 def test_closed_card_lists_all_groups(win):
     win.rem_open = None
     kinds = [r[1] for r in win.rem_layout()[1] if r[0] == "cap"]
-    assert any(c.startswith("Tasks") for c in kinds) and any(c.startswith("Coming up") for c in kinds)
+    assert any(c.startswith("Reminders") for c in kinds) and any(c.startswith("Coming up") for c in kinds)

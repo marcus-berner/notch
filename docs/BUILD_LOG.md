@@ -184,3 +184,8 @@ Design B (Marcus picked it, page https://claude.ai/artifact/8C7wUwmxvrgBvLkQatZk
   - Rows in both new tabs have Start and Done but no Tomorrow, since they roll over on their own.
 - The pill badge count is unchanged (Reminders only).
 - Code is in `capture/sort.py`, `capture/brain.py` (render and file for now and free), `reminders.py` (parse_short, parse_free) and `cards/reminders.py` (rem_tabs, rem_list_layout, rem_mark, click_rtab, click table row `rtab:`). Tests are in `tests/test_dump_sort.py`.
+
+- Changed later Dec 20 (Marcus). The card is now one Tasks card with no tabs. Short term is on top and "Reminders" sits under it, holding reminders and Tasks.md lines due today or past due, then Coming up.
+  - When free is off the notch. Long term stays in Tasks.md and When free.md, and he asks Claude for them when bored.
+  - The pill badge now counts Short term too.
+  - The recap lists the full Short term list under "Tasks", plus only Tasks.md lines due within 7 days.

@@ -142,30 +142,29 @@ def test_parse_free():
     assert len(items) == 1 and items[0]["what"] == "Try Codex for Astra" and items[0]["area"] == "ai"
 
 
-def test_collect_keeps_badge_count():
+def test_collect_counts_short_term():
     r = collect("", "", SUN, short_text=SHORT, free_text=FREE)
-    assert len(r["now"]) == 3 and len(r["free"]) == 1 and r["count"] == 0
+    assert len(r["now"]) == 3 and len(r["free"]) == 1 and r["count"] == 3
 
 
-# ---- the card tabs ----
-def test_tabs_draw_and_switch():
+# ---- the Tasks card, Short term on top, reminders under it, no When free ----
+def test_tasks_card():
     from notch import ui
     from notch.state import NotchState
     app = QApplication.instance() or QApplication([])
     st = NotchState()
-    st.update(reminders=collect("", "", SUN, short_text=SHORT, free_text=FREE))
+    rem = "- [ ] 2026-12-20 | Call the bank | life\n"
+    st.update(reminders=collect(rem, "", SUN, short_text=SHORT, free_text=FREE))
     w = ui.NotchWindow(st)
-    for tab, n in (("now", 3), ("free", 1)):
-        w.rem_tab = tab
-        img = QImage(600, 560, QImage.Format_ARGB32)
-        p = QPainter(img)
-        w.draw_rem(p, QRectF(0, 0, 500, 540))
-        p.end()
-        assert {"rtab:now", "rtab:rem", "rtab:free"} <= set(w.buttons)
-        assert len(w.rem_items) == n
-        assert "rsnooze:0" not in w.buttons          # these lists roll over, no Tomorrow
-    ui.CLICKS["rtab:"](w, "rem")
-    assert w.rem_tab == "rem"
+    h, rows = w.rem_layout()
+    whats = [r[1]["what"] for r in rows if r[0] == "row"]
+    assert whats == ["Old one", "Yesterday one", "New one", "Call the bank"]
+    assert [r[1] for r in rows if r[0] == "cap"] == ["Reminders"]
+    img = QImage(600, 560, QImage.Format_ARGB32)
+    p = QPainter(img)
+    w.draw_rem(p, QRectF(0, 0, 500, 540))
+    p.end()
+    assert not any(k.startswith("rtab") for k in w.buttons)
     w.deleteLater()
     app.processEvents()
 

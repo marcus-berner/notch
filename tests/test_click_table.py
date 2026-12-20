@@ -30,7 +30,6 @@ def test_drawn_buttons_are_in_the_table():
                                     "kind": "task", "area": a}], "count": 1, "today_iso": "2026-12-18"})
     w = ui.NotchWindow(st)
     w.open_area, w.hand_open, w.rem_open = a, "b1", 1
-    w.rem_tab = "rem"
     seen = set()
     for draw in (w.draw_hand, w.draw_rem, w.draw_today, w.draw_set, w.draw_later, w.draw_shelf):
         img = QImage(600, 560, QImage.Format_ARGB32)

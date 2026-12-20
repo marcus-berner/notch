@@ -5,7 +5,7 @@ Sources (Marcus folder, 01 Brain)
   Reminders.md   "- [ ] YYYY-MM-DD | what | context"
   Tasks.md       "- [ ] what (area, due Sun Dec 6, ...)"
   Short term.md  "- [ ] YYYY-MM-DD added | what | area"   (Dec 20, the Short term tab)
-  When free.md   "- [ ] what (area, source)"             (Dec 20, the When free tab)
+  When free.md   "- [ ] what (area, source)"             (read but not shown, long term stays off the notch)
 
 Short term lines not ticked roll over, shown "from yesterday" (or "from Dec 18").
 
@@ -177,7 +177,8 @@ def collect(rem_text: str, task_text: str, today: date, hidden: set[str] = froze
     r["now"] = parse_short(short_text, today)
     r["free"] = parse_free(free_text)
     # badge, everything due today or past due that is not done yet
-    r["count"] = (sum(1 for i in r["today"] if not i["done"]) + len(r["past"]) + len(r["tasks"]))
+    r["count"] = (sum(1 for i in r["today"] if not i["done"]) + len(r["past"]) + len(r["tasks"])
+                  + len(r["now"]))          # Short term counts too, it is the Tasks card (Dec 20)
     r["today_iso"] = today.isoformat()
     return r
 
