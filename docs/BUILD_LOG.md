@@ -21,7 +21,7 @@ Right click the small black pill icon in the tray for Screen, Preview states, St
 - This folder has its own private git, never pushed. Undo is `git log` then `git checkout <id> -- <file>`, so `backups/` retired (moved to Projects/notch-archive). Commit after each change.
 - Public copy, `python build_public.py notch` in Projects/portfolio copies, scans, runs the tests, keeps the public repo's history. Then commit with the no-reply email and push from portfolio/public/notch.
 - Terminal files untouched for 7 days move to `%LOCALAPPDATA%/notch/terminals/old`, at start and once a day (sweep_old in claude.py).
-- Known flaky test, test_reminders.py test_actions_on_copies fails about 1 run in 20, older than the Dec 18 cleanup.
+- Fixed Dec 20, test_actions_on_copies was flaky because Windows blocks os.replace while the background refresh has the file open. swap_line now retries the replace for up to 1 second.
 
 ## Build steps
 1. Notch shell with sample data. Done Dec 4.
