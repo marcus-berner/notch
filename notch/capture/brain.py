@@ -122,7 +122,7 @@ class Brain:
         if not p.exists():
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(
-                f"# {today.isoformat()}\n\n## Log\nOne line at a time from any terminal. Add only, never rewrite. Use /log.\n\n"
+                f"# {today.isoformat()}\n\n## Log\nOne line at a time from any terminal. Add only, never rewrite. Say 'log this', the log skill writes here.\n\n"
                 "## Done today\n\n## What changed\n\n## To do\n\n## Thoughts\n", encoding="utf-8")
         return p
 

@@ -1,6 +1,6 @@
 """Send a handoff blurb to the notch Handoffs card.
 
-/wrap and /checkpoint call this. The blurb text comes on stdin.
+The wrap skill and /checkpoint call this. The blurb text comes on stdin.
 
     python -I "<projects>/notch/hooks/handoff.py" work "Project plan call" <<'EOF'
     ...blurb...
